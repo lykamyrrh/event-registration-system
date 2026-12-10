@@ -3,6 +3,7 @@ import {
   RegistrationEvent,
   RegistrationSubmission,
   SystemLog,
+  AdminUser,
   SupabaseConfig,
   FormTemplate,
   CamperItem
@@ -60,6 +61,18 @@ const makeLogId = (): string =>
   `log-${Date.now()}-${Math.random()
     .toString(36)
     .slice(2, 8)}`;
+
+const isMissingTableError = (err: any): boolean => {
+  if (!err) return false;
+  const code = String(err.code || '');
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('does not exist') ||
+    msg.includes('could not find the table')
+  );
+};
 
 // ═════════════════════════════════════════════════════════════
 // Camper mapper + persistence helpers
@@ -130,6 +143,7 @@ export function App() {
   const [currentUserEmail, setCurrentUserEmail] = useState<string | null>(null);
   // Use a Ref to bypass React state closure timing issues during login
   const currentUserEmailRef = useRef<string | null>(null);
+  const loggedSessionEmailRef = useRef<string | null>(null);
 
   // ── Main navigation ─────────────────────────────────────────
 
@@ -145,6 +159,9 @@ export function App() {
 
   const [events, setEvents] = useState<RegistrationEvent[]>([]);
   const [submissions, setSubmissions] = useState<RegistrationSubmission[]>([]);
+  const [adminUsers, setAdminUsers] = useState<AdminUser[]>([]);
+  const [systemLogsTableMissing, setSystemLogsTableMissing] = useState(false);
+  const systemLogsMissingRef = useRef(false);
   const [logs, setLogs] = useState<SystemLog[]>(() => {
     const saved = localStorage.getItem('aurum_logs');
     return saved ? JSON.parse(saved) : [];
@@ -167,12 +184,12 @@ export function App() {
   // ═══════════════════════════════════════════════════════════
 
   const pushLog = useCallback(
-    (
+    async (
       action: string,
       details: string,
       type: SystemLog['type'],
       eventId?: string
-    ) => {
+    ): Promise<void> => {
       // Read from the ref to get the latest email synchronously
       const emailToLog = currentUserEmailRef.current || 'System Action';
 
@@ -187,6 +204,29 @@ export function App() {
       };
 
       setLogs(prev => [newLog, ...prev]);
+
+      // Persist to shared Supabase `system_logs` table so all admins see it in Archive
+      const client = getSupabaseClient();
+      if (client && !systemLogsMissingRef.current) {
+        const { error } = await client.from('system_logs').insert({
+          id: newLog.id,
+          timestamp: newLog.timestamp,
+          action: newLog.action,
+          details: newLog.details,
+          event_id: newLog.eventId || null,
+          type: newLog.type,
+          user_email: newLog.userEmail || null
+        });
+
+        if (error) {
+          if (isMissingTableError(error)) {
+            systemLogsMissingRef.current = true;
+            setSystemLogsTableMissing(true);
+          } else {
+            console.warn('Supabase system_logs insert error:', error);
+          }
+        }
+      }
     },
     [] // No longer depends on state
   );
@@ -215,6 +255,7 @@ export function App() {
         setIsAuthorizedAdmin(false);
         setCurrentUserEmail(null);
         currentUserEmailRef.current = null;
+        loggedSessionEmailRef.current = null;
         setIsAuthChecking(false);
         return;
       }
@@ -232,6 +273,7 @@ export function App() {
         setIsAuthorizedAdmin(false);
         setCurrentUserEmail(null);
         currentUserEmailRef.current = null;
+        loggedSessionEmailRef.current = null;
         setAuthError('The authenticated account does not have a valid email address.');
         setIsAuthChecking(false);
         return;
@@ -255,6 +297,7 @@ export function App() {
           setIsAuthorizedAdmin(false);
           setCurrentUserEmail(null);
           currentUserEmailRef.current = null;
+          loggedSessionEmailRef.current = null;
           setAuthError('Administrator authorization could not be verified.');
           setIsAuthChecking(false);
           return;
@@ -267,6 +310,7 @@ export function App() {
           setIsAuthorizedAdmin(false);
           setCurrentUserEmail(null);
           currentUserEmailRef.current = null;
+          loggedSessionEmailRef.current = null;
           setAuthError('This account is not authorized to access MYRRH Registry.');
           setIsAuthChecking(false);
           return;
@@ -280,14 +324,15 @@ export function App() {
         setAuthError(null);
         setIsAuthChecking(false);
 
-        // Log the login event
-        setTimeout(() => {
+        // Log the login event once per session transition
+        if (loggedSessionEmailRef.current !== email) {
+          loggedSessionEmailRef.current = email;
           pushLog(
             'Admin Login',
             `Administrator ${email} successfully logged in.`,
             'success'
           );
-        }, 100);
+        }
 
       } catch (error) {
         console.error('Administrator authentication failed:', error);
@@ -297,6 +342,7 @@ export function App() {
         setIsAuthorizedAdmin(false);
         setCurrentUserEmail(null);
         currentUserEmailRef.current = null;
+        loggedSessionEmailRef.current = null;
         setAuthError('Administrator authorization could not be verified.');
         setIsAuthChecking(false);
       }
@@ -349,6 +395,72 @@ export function App() {
   }, [logs]);
 
   // ═══════════════════════════════════════════════════════════
+  // Load shared admin_users & system_logs from Supabase
+  // ═══════════════════════════════════════════════════════════
+
+  const refreshAdminLogs = useCallback(async () => {
+    const client = getSupabaseClient();
+    if (!client || !isAuthenticated || !isAuthorizedAdmin) return;
+
+    const [
+      { data: adminRows, error: adminError },
+      { data: logRows, error: logError }
+    ] = await Promise.all([
+      client.from('admin_users').select('id, email, is_active').order('email', { ascending: true }),
+      client.from('system_logs').select('*').order('timestamp', { ascending: false }).limit(250)
+    ]);
+
+    if (adminError) {
+      console.warn('Supabase admin_users load error:', adminError);
+    } else if (adminRows) {
+      setAdminUsers(
+        adminRows.map((row: any) => ({
+          id: row.id,
+          email: String(row.email || '').trim().toLowerCase(),
+          is_active: Boolean(row.is_active)
+        }))
+      );
+    }
+
+    if (logError) {
+      if (isMissingTableError(logError)) {
+        systemLogsMissingRef.current = true;
+        setSystemLogsTableMissing(true);
+      } else {
+        console.warn('Supabase system_logs load error:', logError);
+      }
+    } else if (logRows) {
+      systemLogsMissingRef.current = false;
+      setSystemLogsTableMissing(false);
+
+      const remoteLogs: SystemLog[] = logRows.map((row: any) => ({
+        id: row.id,
+        timestamp: row.timestamp,
+        action: row.action,
+        details: row.details,
+        eventId: row.event_id || undefined,
+        type: row.type || 'info',
+        userEmail: row.user_email || undefined
+      }));
+
+      setLogs(prev => {
+        const mergedMap = new Map<string, SystemLog>();
+        for (const item of remoteLogs) {
+          mergedMap.set(item.id, item);
+        }
+        for (const item of prev) {
+          if (!mergedMap.has(item.id)) {
+            mergedMap.set(item.id, item);
+          }
+        }
+        return Array.from(mergedMap.values()).sort(
+          (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+        );
+      });
+    }
+  }, [isAuthenticated, isAuthorizedAdmin]);
+
+  // ═══════════════════════════════════════════════════════════
   // Load from Supabase + join campers
   // ═══════════════════════════════════════════════════════════
 
@@ -356,6 +468,7 @@ export function App() {
     if (!isAuthenticated || !isAuthorizedAdmin) {
       setEvents([]);
       setSubmissions([]);
+      setAdminUsers([]);
       return;
     }
 
@@ -423,12 +536,21 @@ export function App() {
 
         setSubmissions(mappedSubmissions);
       }
+
+      await refreshAdminLogs();
     };
 
     void loadFromSupabase();
 
     return () => { cancelled = true; };
-  }, [supabaseConfig?.url, supabaseConfig?.anonKey, isAuthenticated, isAuthorizedAdmin]);
+  }, [supabaseConfig?.url, supabaseConfig?.anonKey, isAuthenticated, isAuthorizedAdmin, refreshAdminLogs]);
+
+  // Refresh shared admin logs whenever switching to the Archive tab
+  useEffect(() => {
+    if (activeTab === 'archive' && isAuthenticated && isAuthorizedAdmin) {
+      void refreshAdminLogs();
+    }
+  }, [activeTab, isAuthenticated, isAuthorizedAdmin, refreshAdminLogs]);
 
   // ── Hash routing ────────────────────────────────────────────
 
@@ -802,6 +924,36 @@ export function App() {
     }
   };
 
+  // ── Handler: Admin Logout ───────────────────────────────────
+
+  const handleLogout = async () => {
+    const email = currentUserEmailRef.current;
+    if (email) {
+      await pushLog('Admin Logout', `Administrator ${email} signed out.`, 'info');
+    }
+
+    const client = getSupabaseClient();
+    if (client) {
+      try {
+        await client.auth.signOut();
+      } catch (error) {
+        console.error('Supabase logout error:', error);
+      }
+    }
+
+    setIsAuthenticated(false);
+    setIsAuthorizedAdmin(false);
+    setCurrentUserEmail(null);
+    currentUserEmailRef.current = null;
+    loggedSessionEmailRef.current = null;
+    setAdminUsers([]);
+    setAuthError(null);
+    setIsFormBuilderOpen(false);
+    setEditingEvent(undefined);
+    setIsAIAssistantOpen(false);
+    setEventDataViewId(null);
+  };
+
   // ═══════════════════════════════════════════════════════════
   // PUBLIC ROUTES
   // ═══════════════════════════════════════════════════════════
@@ -876,6 +1028,8 @@ export function App() {
           setIsFormBuilderOpen(true);
         }}
         onToggleAIAssistant={() => setIsAIAssistantOpen(!isAIAssistantOpen)}
+        onLogout={handleLogout}
+        userEmail={currentUserEmail}
         supabaseConfig={supabaseConfig}
         eventsCount={events.filter(e => e.status !== 'archived').length}
       />
@@ -932,6 +1086,9 @@ export function App() {
                 events={events}
                 submissions={submissions}
                 logs={logs}
+                adminUsers={adminUsers}
+                systemLogsTableMissing={systemLogsTableMissing}
+                onRefreshLogs={refreshAdminLogs}
                 onRestoreEvent={handleRestoreEvent}
               />
             )}

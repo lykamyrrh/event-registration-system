@@ -108,6 +108,12 @@ export interface SystemLog {
   userEmail?: string; // <--- ADDED
 }
 
+export interface AdminUser {
+  id: string;
+  email: string;
+  is_active: boolean;
+}
+
 export interface SupabaseConfig {
   url: string;
   anonKey: string;

@@ -167,6 +167,40 @@ export function getSupabaseClient():
 // SUPABASE SQL SCHEMA
 // ============================================================
 
+export const SYSTEM_LOGS_SQL = `CREATE TABLE IF NOT EXISTS public.system_logs (
+  id TEXT PRIMARY KEY,
+  timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  action TEXT NOT NULL,
+  details TEXT NOT NULL,
+  event_id TEXT,
+  type TEXT NOT NULL DEFAULT 'info',
+  user_email TEXT
+);
+
+ALTER TABLE public.system_logs ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Admins read system logs" ON public.system_logs;
+CREATE POLICY "Admins read system logs" ON public.system_logs
+  FOR SELECT TO authenticated
+  USING (
+    EXISTS (
+      SELECT 1 FROM public.admin_users au
+      WHERE lower(au.email) = lower(auth.jwt() ->> 'email')
+        AND au.is_active = true
+    )
+  );
+
+DROP POLICY IF EXISTS "Admins insert system logs" ON public.system_logs;
+CREATE POLICY "Admins insert system logs" ON public.system_logs
+  FOR INSERT TO authenticated
+  WITH CHECK (
+    EXISTS (
+      SELECT 1 FROM public.admin_users au
+      WHERE lower(au.email) = lower(auth.jwt() ->> 'email')
+        AND au.is_active = true
+    )
+  );`;
+
 export const SUPABASE_SQL_SCHEMA = `-- ========================================================
 -- AURUM REGISTRY - SUPABASE DATABASE SCHEMA SQL
 -- Run this script in your Supabase SQL Editor to initialize.
@@ -224,4 +258,7 @@ CREATE POLICY "Public read registrations" ON public.registrations
 -- Allow update registration status (e.g. check-in)
 CREATE POLICY "Public update registrations" ON public.registrations 
   FOR UPDATE USING (true);
+
+-- 4. Shared Admin Activity & Login Logs
+${SYSTEM_LOGS_SQL}
 `;
