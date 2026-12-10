@@ -1316,7 +1316,7 @@ export const PublicRegistrationPage: React.FC<PublicRegistrationPageProps> = ({
             </form>
           </div>
         ) : (
-          <div className="rounded-3xl bg-slate-900 border border-amber-500/50 p-8 sm:p-10 text-center shadow-2xl space-y-6 relative overflow-hidden animate-fadeIn">
+          <div className="rounded-3xl bg-slate-900 border border-amber-500/50 p-5 sm:p-10 text-center shadow-2xl space-y-6 relative overflow-hidden animate-fadeIn">
             <div className="w-16 h-16 rounded-2xl bg-amber-400 text-slate-950 flex items-center justify-center mx-auto shadow-lg shadow-amber-500/20">
               <CheckCircle2 className="w-10 h-10" />
             </div>
@@ -1329,15 +1329,15 @@ export const PublicRegistrationPage: React.FC<PublicRegistrationPageProps> = ({
               Your AYOS YOUTH CAMP 2026 pre-registration has been confirmed and is now officially recorded! 
             </p>
 
-            <div className="p-6 rounded-2xl bg-slate-950 border border-slate-800 max-w-xl mx-auto text-left space-y-4">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-800">
-                <span className="text-xs text-slate-400">Reference Code</span>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-mono font-bold text-amber-400">{submissionId}</span>
+            <div className="p-4 sm:p-6 rounded-2xl bg-slate-950 border border-slate-800 max-w-xl mx-auto text-left space-y-4">
+              <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-800">
+                <span className="text-xs text-slate-400 shrink-0">Reference Code</span>
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-xs font-mono font-bold text-amber-400 whitespace-nowrap">{submissionId}</span>
                   <button
                     type="button"
                     onClick={() => navigator.clipboard.writeText(submissionId)}
-                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
+                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors shrink-0"
                     title="Copy Reference Code"
                   >
                     <Copy className="w-3.5 h-3.5" />
@@ -1346,7 +1346,7 @@ export const PublicRegistrationPage: React.FC<PublicRegistrationPageProps> = ({
               </div>
 
               {!isAddingDelegation && churchRegistrationCode && (
-                <div className="relative p-5 rounded-2xl bg-gradient-to-br from-amber-500/20 via-amber-500/10 to-amber-500/5 border-2 border-amber-400/60 space-y-3 shadow-lg shadow-amber-500/20 animate-pulse-slow">
+                <div className="relative p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-amber-500/20 via-amber-500/10 to-amber-500/5 border-2 border-amber-400/60 space-y-3 shadow-lg shadow-amber-500/20 animate-pulse-slow">
                   <div className="flex items-center gap-2">
                     <span className="flex items-center justify-center w-6 h-6 rounded-full bg-amber-400 text-slate-950 text-xs font-black animate-bounce">
                       !
@@ -1356,12 +1356,12 @@ export const PublicRegistrationPage: React.FC<PublicRegistrationPageProps> = ({
                     </span>
                   </div>
 
-                  <div className="space-y-1">
+                  <div className="space-y-2">
                     <p className="text-[11px] font-bold text-amber-200 uppercase tracking-wider">
                       Church Registration Code
                     </p>
 
-                    <div className="flex items-center gap-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-3">
                       <span
                         onClick={handleCopyChurchCode}
                         onKeyDown={(e) => {
@@ -1373,7 +1373,7 @@ export const PublicRegistrationPage: React.FC<PublicRegistrationPageProps> = ({
                         role="button"
                         tabIndex={0}
                         title="Click to copy"
-                        className="flex-1 text-3xl sm:text-4xl font-mono font-black text-amber-300 tracking-[0.25em] break-all select-all drop-shadow-[0_0_12px_rgba(251,191,36,0.6)] cursor-pointer"
+                        className="w-full sm:flex-1 min-w-0 text-xl min-[360px]:text-2xl sm:text-4xl font-mono font-black text-amber-300 tracking-[0.12em] sm:tracking-[0.25em] whitespace-nowrap select-all drop-shadow-[0_0_12px_rgba(251,191,36,0.6)] cursor-pointer"
                       >
                         {churchRegistrationCode}
                       </span>
@@ -1381,7 +1381,7 @@ export const PublicRegistrationPage: React.FC<PublicRegistrationPageProps> = ({
                       <button
                         type="button"
                         onClick={handleCopyChurchCode}
-                        className={`shrink-0 px-4 py-3 rounded-xl font-bold text-xs transition-all flex items-center gap-2 shadow-md ${
+                        className={`w-full sm:w-auto justify-center shrink-0 px-4 py-3 rounded-xl font-bold text-xs transition-all flex items-center gap-2 shadow-md ${
                           codeCopied
                             ? 'bg-emerald-500 text-white'
                             : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
