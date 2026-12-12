@@ -1,6 +1,10 @@
 import React, { useState, useMemo } from 'react';
 import { getSupabaseClient } from '../lib/supabase';
 import {
+  printChurchRoster,
+  downloadChurchRosterPdf
+} from '../lib/churchRosterExport';
+import {
   Building2,
   Eye,
   GraduationCap,
@@ -9,7 +13,9 @@ import {
   ShieldCheck,
   XCircle,
   Search,
-  Filter
+  Filter,
+  Printer,
+  FileDown
 } from 'lucide-react';
 import { useVirtualizer } from 'react-window';
 
@@ -346,14 +352,50 @@ export const CamperListPage: React.FC<CamperListPageProps> = ({ eventId }) => {
                 )}
               </div>
 
-              <button
-                type="button"
-                onClick={handleLockList}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-950/15 hover:bg-slate-950/25 px-3 py-2 text-xs font-black text-slate-950 transition"
-              >
-                <LockKeyhole className="w-3.5 h-3.5" />
-                Lock List
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    printChurchRoster({
+                      churchName: churchName || 'Church Delegation',
+                      eventTitle,
+                      churchCode: verifiedCode,
+                      campers: filteredAndSortedCampers
+                    })
+                  }
+                  disabled={filteredAndSortedCampers.length === 0}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-950/15 hover:bg-slate-950/25 disabled:opacity-50 disabled:cursor-not-allowed px-3 py-2 text-xs font-black text-slate-950 transition"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Print
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadChurchRosterPdf({
+                      churchName: churchName || 'Church Delegation',
+                      eventTitle,
+                      churchCode: verifiedCode,
+                      campers: filteredAndSortedCampers
+                    })
+                  }
+                  disabled={filteredAndSortedCampers.length === 0}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-950 text-amber-400 hover:bg-slate-900 disabled:opacity-50 disabled:cursor-not-allowed px-3 py-2 text-xs font-black transition shadow-sm"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  Download PDF
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleLockList}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-950/15 hover:bg-slate-950/25 px-3 py-2 text-xs font-black text-slate-950 transition"
+                >
+                  <LockKeyhole className="w-3.5 h-3.5" />
+                  Lock List
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">

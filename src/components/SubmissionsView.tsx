@@ -7,11 +7,17 @@ import {
 } from '../types';
 import { Pagination } from './Pagination';
 import {
+  printChurchRoster,
+  downloadChurchRosterPdf
+} from '../lib/churchRosterExport';
+import {
   Table,
   Search,
   Download,
   Clock,
   Eye,
+  FileDown,
+  Printer,
   X,
   Calendar,
   AlertCircle,
@@ -385,11 +391,53 @@ const SubmissionDetailModal: React.FC<DetailModalProps> = ({
 
           {/* Camper Roster */}
           <div className="p-4 bg-slate-950 rounded-2xl border border-slate-800 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-[10px] font-black uppercase tracking-widest text-slate-500 flex items-center gap-1.5">
                 <Users className="w-3.5 h-3.5" />
                 Total Camper Roster ({campers.length})
               </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    printChurchRoster({
+                      churchName: church,
+                      eventTitle: event?.title,
+                      churchCode: String(
+                        primarySub.data.church_registration_code ||
+                          primarySub.data.f_church_registration_code ||
+                          ''
+                      ),
+                      campers
+                    })
+                  }
+                  disabled={campers.length === 0}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-900 border border-slate-700 hover:bg-slate-800 text-slate-200 disabled:opacity-50 disabled:cursor-not-allowed transition"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadChurchRosterPdf({
+                      churchName: church,
+                      eventTitle: event?.title,
+                      churchCode: String(
+                        primarySub.data.church_registration_code ||
+                          primarySub.data.f_church_registration_code ||
+                          ''
+                      ),
+                      campers
+                    })
+                  }
+                  disabled={campers.length === 0}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-amber-500/15 border border-amber-500/30 hover:bg-amber-500/25 text-amber-400 disabled:opacity-50 disabled:cursor-not-allowed transition"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  <span>Download PDF</span>
+                </button>
+              </div>
             </div>
             <div className="overflow-x-auto rounded-xl border border-slate-800">
               <table className="w-full text-xs">
@@ -1095,19 +1143,63 @@ export const SubmissionsView: React.FC<SubmissionsViewProps> = ({
                         </div>
                       </td>
 
-                      {/* View action */}
+                      {/* View & Export actions */}
                       <td className="px-5 py-4 align-top text-right">
-                        <button
-                          onClick={e => {
-                            e.stopPropagation();
-                            setDetailChurchCode(group.churchCode);
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 border border-slate-700 text-slate-300 hover:bg-slate-700 hover:text-white transition-colors"
-                          title="View Full Record"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>View</span>
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              printChurchRoster({
+                                churchName: church,
+                                eventTitle: ev?.title,
+                                churchCode: String(
+                                  sub.data.church_registration_code ||
+                                    sub.data.f_church_registration_code ||
+                                    ''
+                                ),
+                                campers: group.allCampers
+                              });
+                            }}
+                            disabled={group.allCampers.length === 0}
+                            className="p-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-300 hover:bg-slate-700 hover:text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                            title="Print Church Roster"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              downloadChurchRosterPdf({
+                                churchName: church,
+                                eventTitle: ev?.title,
+                                churchCode: String(
+                                  sub.data.church_registration_code ||
+                                    sub.data.f_church_registration_code ||
+                                    ''
+                                ),
+                                campers: group.allCampers
+                              });
+                            }}
+                            disabled={group.allCampers.length === 0}
+                            className="p-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-400 hover:bg-amber-500/25 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                            title="Download Church Roster PDF"
+                          >
+                            <FileDown className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={e => {
+                              e.stopPropagation();
+                              setDetailChurchCode(group.churchCode);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 border border-slate-700 text-slate-300 hover:bg-slate-700 hover:text-white transition-colors"
+                            title="View Full Record"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>View</span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );

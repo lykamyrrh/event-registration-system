@@ -7,6 +7,10 @@ import {
 } from '../types';
 import * as XLSX from 'xlsx';
 import { getSupabaseClient } from '../lib/supabase';
+import {
+  printChurchRoster,
+  downloadChurchRosterPdf
+} from '../lib/churchRosterExport';
 import { Pagination } from './Pagination';
 import {
   ArrowLeft,
@@ -16,10 +20,12 @@ import {
   Clock,
   Download,
   Edit3,
+  FileDown,
   GraduationCap,
   Mail,
   MapPin,
   Phone,
+  Printer,
   Save,
   Search,
   ShieldCheck,
@@ -827,11 +833,45 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
 
                       {/* ── Camper roster (read-only) ──────── */}
                       <div className="px-5 py-4 border-t border-slate-800">
-                        <div className="flex items-center justify-between mb-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                           <p className="text-[10px] font-black uppercase tracking-widest text-slate-500 flex items-center gap-1.5">
                             <Users className="w-3.5 h-3.5" />
                             Total Combined Roster ({group.allCampers.length})
                           </p>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                printChurchRoster({
+                                  churchName: church,
+                                  eventTitle: event.title,
+                                  churchCode: regCode,
+                                  campers: group.allCampers
+                                })
+                              }
+                              disabled={group.allCampers.length === 0}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 border border-slate-700 hover:bg-slate-700 text-slate-200 disabled:opacity-50 disabled:cursor-not-allowed transition"
+                            >
+                              <Printer className="w-3.5 h-3.5" />
+                              <span>Print</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                downloadChurchRosterPdf({
+                                  churchName: church,
+                                  eventTitle: event.title,
+                                  churchCode: regCode,
+                                  campers: group.allCampers
+                                })
+                              }
+                              disabled={group.allCampers.length === 0}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-amber-500/15 border border-amber-500/30 hover:bg-amber-500/25 text-amber-400 disabled:opacity-50 disabled:cursor-not-allowed transition"
+                            >
+                              <FileDown className="w-3.5 h-3.5" />
+                              <span>Download PDF</span>
+                            </button>
+                          </div>
                         </div>
 
                         <div className="overflow-x-auto rounded-xl border border-slate-800">
