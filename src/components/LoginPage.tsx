@@ -102,7 +102,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 autoComplete="username"
                 autoFocus
                 disabled={isSubmitting}
-                placeholder="e.g. joshua, kaye, joy"
+                placeholder="Enter your username"
                 onChange={e => {
                   setUsername(e.target.value);
                   setError('');
