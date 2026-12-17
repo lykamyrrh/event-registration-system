@@ -10,6 +10,7 @@ import {
   printChurchRoster,
   downloadChurchRosterPdf
 } from '../lib/churchRosterExport';
+import { Permissions } from '../lib/auth';
 import {
   Table,
   Search,
@@ -30,7 +31,9 @@ import {
   Phone,
   Mail,
   MapPin,
-  ShieldCheck
+  ShieldCheck,
+  Copy,
+  Check
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 
@@ -41,14 +44,13 @@ interface SubmissionsViewProps {
   events: RegistrationEvent[];
   submissions: RegistrationSubmission[];
   selectedEventId?: string;
+  permissions: Permissions;
 }
 
 // ═══════════════════════════════════════════════════════════════
 // EXCEL EXPORT HELPERS
 // ═══════════════════════════════════════════════════════════════
 
-// Keys that already have dedicated columns (or are internal) so they
-// are NOT repeated as raw "f_xxx" columns in the export.
 const EXPORT_HIDDEN_KEYS = new Set([
   'campers',
   'church_registration_code',
@@ -73,15 +75,12 @@ const EXPORT_HIDDEN_KEYS = new Set([
   'f_church_registration_code'
 ]);
 
-// f_pastor_email -> "Pastor Email"
 const prettyKey = (k: string) =>
   k
     .replace(/^f_/, '')
     .replace(/_/g, ' ')
     .replace(/\b\w/g, c => c.toUpperCase());
 
-// Plain values for the sheet. Strings stay strings, so phone numbers
-// keep their leading zeros.
 const cellValue = (val: unknown): string | number =>
   val == null
     ? ''
@@ -93,7 +92,6 @@ const cellValue = (val: unknown): string | number =>
     ? val
     : String(val);
 
-// 2026-11-09 14:30 (sortable, no locale surprises)
 const fmtDate = (d: string | number | Date) => {
   const x = new Date(d);
   const p = (n: number) => String(n).padStart(2, '0');
@@ -166,10 +164,7 @@ const SubmissionDetailModal: React.FC<DetailModalProps> = ({
   event,
   onClose
 }) => {
-  // Use the first submission to get the primary church info
   const primarySub = submissions[0];
-
-  // Combine all campers from all batches
   const campers = submissions.flatMap(sub => getCampersForSubmission(sub));
 
   const church = String(
@@ -191,7 +186,20 @@ const SubmissionDetailModal: React.FC<DetailModalProps> = ({
       ''
   );
 
-  // Extract custom fields from the primary submission
+  const churchCode = String(
+    primarySub.data.church_registration_code ||
+      primarySub.data.f_church_registration_code ||
+      ''
+  );
+
+  const [copiedCode, setCopiedCode] = useState(false);
+  const handleCopyCode = () => {
+    if (!churchCode) return;
+    navigator.clipboard.writeText(churchCode);
+    setCopiedCode(true);
+    setTimeout(() => setCopiedCode(false), 2000);
+  };
+
   const known = new Set([
     'f_church_name',
     'f_church_address',
@@ -274,12 +282,24 @@ const SubmissionDetailModal: React.FC<DetailModalProps> = ({
                         : ''}
                     </span>
                   </div>
-                  {primarySub.data.f_church_registration_code && (
+                  {churchCode && (
                     <div className="flex items-center gap-2">
                       <ShieldCheck className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                       <span className="font-mono font-bold text-gold-300">
-                        {String(primarySub.data.f_church_registration_code)}
+                        {churchCode}
                       </span>
+                      <button
+                        type="button"
+                        onClick={handleCopyCode}
+                        title="Copy church code"
+                        className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white transition"
+                      >
+                        {copiedCode ? (
+                          <Check className="w-3 h-3 text-amber-500" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                      </button>
                     </div>
                   )}
                 </div>
@@ -403,11 +423,7 @@ const SubmissionDetailModal: React.FC<DetailModalProps> = ({
                     printChurchRoster({
                       churchName: church,
                       eventTitle: event?.title,
-                      churchCode: String(
-                        primarySub.data.church_registration_code ||
-                          primarySub.data.f_church_registration_code ||
-                          ''
-                      ),
+                      churchCode,
                       campers
                     })
                   }
@@ -423,11 +439,7 @@ const SubmissionDetailModal: React.FC<DetailModalProps> = ({
                     downloadChurchRosterPdf({
                       churchName: church,
                       eventTitle: event?.title,
-                      churchCode: String(
-                        primarySub.data.church_registration_code ||
-                          primarySub.data.f_church_registration_code ||
-                          ''
-                      ),
+                      churchCode,
                       campers
                     })
                   }
@@ -500,7 +512,8 @@ const SubmissionDetailModal: React.FC<DetailModalProps> = ({
 export const SubmissionsView: React.FC<SubmissionsViewProps> = ({
   events,
   submissions,
-  selectedEventId: initialSelectedEventId
+  selectedEventId: initialSelectedEventId,
+  permissions
 }) => {
   const [selectedEventId, setSelectedEventId] = useState<string>(
     initialSelectedEventId || 'all'
@@ -520,36 +533,44 @@ export const SubmissionsView: React.FC<SubmissionsViewProps> = ({
   const groupedSubmissions = useMemo(() => {
     const groups: Record<string, RegistrationSubmission[]> = {};
 
-    // Sort submissions by date ascending first so the "primary" sub is the oldest
     const sortedSubs = [...submissions].sort(
-      (a, b) => new Date(a.submitted_at).getTime() - new Date(b.submitted_at).getTime()
+      (a, b) =>
+        new Date(a.submitted_at).getTime() - new Date(b.submitted_at).getTime()
     );
 
     sortedSubs.forEach(sub => {
-      const code = sub.data.church_registration_code || sub.data.f_church_name || sub.id;
+      const code =
+        sub.data.church_registration_code || sub.data.f_church_name || sub.id;
       if (!groups[code]) groups[code] = [];
       groups[code].push(sub);
     });
 
-    // Convert to array, calculate latest update, and sort by latest update (newest first)
-    return Object.values(groups).map(group => {
-      const primarySub = group[0];
-      const latestSub = group[group.length - 1];
-      const allCampers = group.flatMap(sub => getCampersForSubmission(sub));
+    return Object.values(groups)
+      .map(group => {
+        const primarySub = group[0];
+        const latestSub = group[group.length - 1];
+        const allCampers = group.flatMap(sub => getCampersForSubmission(sub));
 
-      return {
-        id: primarySub.id, // Primary ID for keys
-        churchCode: String(primarySub.data.church_registration_code || primarySub.data.f_church_name || primarySub.id),
-        primarySub,
-        submissions: group,
-        allCampers,
-        latestDate: new Date(latestSub.submitted_at).getTime()
-      };
-    }).sort((a, b) => b.latestDate - a.latestDate); // Newest church at top
+        return {
+          id: primarySub.id,
+          churchCode: String(
+            primarySub.data.church_registration_code ||
+              primarySub.data.f_church_name ||
+              primarySub.id
+          ),
+          primarySub,
+          submissions: group,
+          allCampers,
+          latestDate: new Date(latestSub.submitted_at).getTime()
+        };
+      })
+      .sort((a, b) => b.latestDate - a.latestDate);
   }, [submissions]);
 
   const detailSubmissions = useMemo(
-    () => groupedSubmissions.find(g => g.churchCode === detailChurchCode)?.submissions || [],
+    () =>
+      groupedSubmissions.find(g => g.churchCode === detailChurchCode)
+        ?.submissions || [],
     [groupedSubmissions, detailChurchCode]
   );
 
@@ -572,8 +593,11 @@ export const SubmissionsView: React.FC<SubmissionsViewProps> = ({
       if (selectedEventId !== 'all' && sub.eventId !== selectedEventId)
         return false;
 
-      // Status filter applies if ANY submission in the group matches
-      if (statusFilter !== 'all' && !group.submissions.some(s => s.status === statusFilter)) return false;
+      if (
+        statusFilter !== 'all' &&
+        !group.submissions.some(s => s.status === statusFilter)
+      )
+        return false;
 
       if (churchFilter !== 'all') {
         const subChurch = String(
@@ -586,9 +610,7 @@ export const SubmissionsView: React.FC<SubmissionsViewProps> = ({
         const subRole = String(
           sub.data.f_attendee_role || sub.data.f_role || ''
         ).toLowerCase();
-        const camperRoles = group.allCampers
-          .map(() => 'camper')
-          .join(' ');
+        const camperRoles = group.allCampers.map(() => 'camper').join(' ');
         const combined = `${subRole} ${camperRoles}`;
         if (roleFilter === 'camper' && !combined.includes('camper')) return false;
         if (roleFilter === 'pastor' && !combined.includes('pastor')) return false;
@@ -607,9 +629,7 @@ export const SubmissionsView: React.FC<SubmissionsViewProps> = ({
 
       if (academicFilter !== 'all') {
         const subLevel = String(sub.data.f_academic_level || '');
-        const camperLevels = group.allCampers
-          .map(c => c.gradeLevel)
-          .join(' ');
+        const camperLevels = group.allCampers.map(c => c.gradeLevel).join(' ');
         const combined = `${subLevel} ${camperLevels}`;
         if (!combined.includes(academicFilter)) return false;
       }
@@ -676,8 +696,8 @@ export const SubmissionsView: React.FC<SubmissionsViewProps> = ({
     0
   );
 
-  const totalPaidCount = filteredGroups.filter(
-    group => group.submissions.some(s => s.status === 'paid')
+  const totalPaidCount = filteredGroups.filter(group =>
+    group.submissions.some(s => s.status === 'paid')
   ).length;
 
   // ═══════════════════════════════════════════════════════════════
@@ -689,7 +709,6 @@ export const SubmissionsView: React.FC<SubmissionsViewProps> = ({
       return;
     }
 
-    // Only custom fields not already shown as dedicated columns
     const extraKeys = Array.from(
       new Set(filteredGroups.flatMap(g => Object.keys(g.primarySub.data)))
     ).filter(k => !EXPORT_HIDDEN_KEYS.has(k));
@@ -758,7 +777,17 @@ export const SubmissionsView: React.FC<SubmissionsViewProps> = ({
         const campers = getCampersForSubmission(sub);
 
         if (campers.length === 0) {
-          rows.push([...churchCols, ...batchCols, '', '', '', '', '', '', ...extraCols]);
+          rows.push([
+            ...churchCols,
+            ...batchCols,
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            ...extraCols
+          ]);
           return;
         }
 
@@ -781,7 +810,6 @@ export const SubmissionsView: React.FC<SubmissionsViewProps> = ({
 
     const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
 
-    // Auto-fit column widths (capped so long notes don't create a huge column)
     ws['!cols'] = headers.map((h, i) => {
       const longest = rows.reduce(
         (max, r) => Math.max(max, String(r[i] ?? '').length),
@@ -790,7 +818,6 @@ export const SubmissionsView: React.FC<SubmissionsViewProps> = ({
       return { wch: Math.min(Math.max(longest + 2, 10), 50) };
     });
 
-    // Filter dropdowns on the header row
     ws['!autofilter'] = { ref: ws['!ref']! };
 
     const wb = XLSX.utils.book_new();
@@ -1020,7 +1047,8 @@ export const SubmissionsView: React.FC<SubmissionsViewProps> = ({
               ) : (
                 paginatedGroups.map(group => {
                   const sub = group.primarySub;
-                  const latestSub = group.submissions[group.submissions.length - 1];
+                  const latestSub =
+                    group.submissions[group.submissions.length - 1];
 
                   const ev = getEvent(sub.eventId);
                   const church = String(
@@ -1073,7 +1101,10 @@ export const SubmissionsView: React.FC<SubmissionsViewProps> = ({
                           </div>
                         )}
                         <div className="text-xs text-slate-300 mt-1">
-                          Head: <span className="font-bold text-white">{leader}</span>{' '}
+                          Head:{' '}
+                          <span className="font-bold text-white">
+                            {leader}
+                          </span>{' '}
                           {leaderPhone ? `(${leaderPhone})` : ''}
                         </div>
                         <div className="text-[11px] text-slate-500 font-mono mt-1">
@@ -1188,6 +1219,28 @@ export const SubmissionsView: React.FC<SubmissionsViewProps> = ({
                           >
                             <FileDown className="w-3.5 h-3.5" />
                           </button>
+                          {permissions.canCopyCodes && (
+                            <button
+                              type="button"
+                              onClick={e => {
+                                e.stopPropagation();
+                                const code = String(
+                                  sub.data.church_registration_code ||
+                                    sub.data.f_church_registration_code ||
+                                    ''
+                                );
+                                if (!code) {
+                                  alert('This church has no registration code yet.');
+                                  return;
+                                }
+                                navigator.clipboard.writeText(code);
+                              }}
+                              className="p-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-300 hover:bg-slate-700 hover:text-white transition-colors"
+                              title="Copy Church Code"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           <button
                             onClick={e => {
                               e.stopPropagation();

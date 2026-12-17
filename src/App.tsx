@@ -10,6 +10,14 @@ import {
 } from './types';
 import type { SubmissionStatus } from './types';
 import { getSupabaseClient, getSavedSupabaseConfig } from './lib/supabase';
+import {
+  AuthUser,
+  Permissions,
+  getPermissions,
+  getStoredUser,
+  logoutUser,
+  getKnownUsers
+} from './lib/auth';
 
 // Components
 import { Navbar } from './components/Navbar';
@@ -26,7 +34,7 @@ import { CamperListPage } from './components/CamperListPage';
 import { LoginPage } from './components/LoginPage';
 
 // ─────────────────────────────────────────────────────────────
-// Constants
+// Constants & helpers
 // ─────────────────────────────────────────────────────────────
 
 const UUID_RE =
@@ -36,31 +44,18 @@ const PUBLIC_FORM_HASH_RE = /^#\/form\/([a-zA-Z0-9-]+)$/;
 const CAMPER_LIST_HASH_RE = /^#\/campers\/([a-zA-Z0-9-]+)$/;
 
 const safeRandomUUID = (): string => {
-  if (
-    typeof crypto !== 'undefined' &&
-    typeof crypto.randomUUID === 'function'
-  ) {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }
-
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(
-    /[xy]/g,
-    c => {
-      const r = (Math.random() * 16) | 0;
-      const v =
-        c === 'x'
-          ? r
-          : (r & 0x3) | 0x8;
-
-      return v.toString(16);
-    }
-  );
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
 };
 
 const makeLogId = (): string =>
-  `log-${Date.now()}-${Math.random()
-    .toString(36)
-    .slice(2, 8)}`;
+  `log-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
 const isMissingTableError = (err: any): boolean => {
   if (!err) return false;
@@ -73,10 +68,6 @@ const isMissingTableError = (err: any): boolean => {
     msg.includes('could not find the table')
   );
 };
-
-// ═════════════════════════════════════════════════════════════
-// Camper mapper + persistence helpers
-// ═════════════════════════════════════════════════════════════
 
 const mapCamperRow = (c: any): CamperItem => ({
   id: c.id,
@@ -118,13 +109,8 @@ const persistCampers = async (
     sort_order: idx
   }));
 
-  const { error: insErr } = await client
-    .from('campers')
-    .insert(rows);
-
-  if (insErr) {
-    console.warn('Supabase campers insert error:', insErr);
-  }
+  const { error: insErr } = await client.from('campers').insert(rows);
+  if (insErr) console.warn('Supabase campers insert error:', insErr);
 };
 
 // ─────────────────────────────────────────────────────────────
@@ -132,30 +118,25 @@ const persistCampers = async (
 // ─────────────────────────────────────────────────────────────
 
 export function App() {
-  // ── Administrator Authentication ────────────────────────────
+  // ── Authentication (hardcoded, role-based) ─────────────────
 
-  const [isAuthChecking, setIsAuthChecking] = useState(true);
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [isAuthorizedAdmin, setIsAuthorizedAdmin] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
-  
-  // Track the current admin's email
-  const [currentUserEmail, setCurrentUserEmail] = useState<string | null>(null);
-  // Use a Ref to bypass React state closure timing issues during login
-  const currentUserEmailRef = useRef<string | null>(null);
-  const loggedSessionEmailRef = useRef<string | null>(null);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(() =>
+    getStoredUser()
+  );
 
-  // ── Main navigation ─────────────────────────────────────────
+  const permissions: Permissions | null = currentUser
+    ? getPermissions(currentUser.role)
+    : null;
+
+  const hasLoggedInRef = useRef<string | null>(null);
+
+  // ── Main navigation ────────────────────────────────────────
 
   const [activeTab, setActiveTab] = useState<
-    | 'events'
-    | 'templates'
-    | 'submissions'
-    | 'archive'
-    | 'supabase'
+    'events' | 'templates' | 'submissions' | 'archive' | 'supabase'
   >('events');
 
-  // ── Persistent State ────────────────────────────────────────
+  // ── Persistent State ───────────────────────────────────────
 
   const [events, setEvents] = useState<RegistrationEvent[]>([]);
   const [submissions, setSubmissions] = useState<RegistrationSubmission[]>([]);
@@ -166,12 +147,16 @@ export function App() {
     const saved = localStorage.getItem('aurum_logs');
     return saved ? JSON.parse(saved) : [];
   });
-  const [supabaseConfig, setSupabaseConfig] = useState<SupabaseConfig>(getSavedSupabaseConfig);
+  const [supabaseConfig, setSupabaseConfig] = useState<SupabaseConfig>(
+    getSavedSupabaseConfig
+  );
 
-  // ── Modals & Navigation ─────────────────────────────────────
+  // ── Modals & navigation state ──────────────────────────────
 
   const [isFormBuilderOpen, setIsFormBuilderOpen] = useState(false);
-  const [editingEvent, setEditingEvent] = useState<Partial<RegistrationEvent> | undefined>(undefined);
+  const [editingEvent, setEditingEvent] = useState<
+    Partial<RegistrationEvent> | undefined
+  >(undefined);
   const [isAIAssistantOpen, setIsAIAssistantOpen] = useState(false);
   const [publicEventId, setPublicEventId] = useState<string | null>(null);
   const [selectedSubmissionsEventId] = useState<string | undefined>(undefined);
@@ -180,7 +165,7 @@ export function App() {
   const hasSyncedRef = useRef(false);
 
   // ═══════════════════════════════════════════════════════════
-  // Log helper
+  // Logging
   // ═══════════════════════════════════════════════════════════
 
   const pushLog = useCallback(
@@ -190,8 +175,7 @@ export function App() {
       type: SystemLog['type'],
       eventId?: string
     ): Promise<void> => {
-      // Read from the ref to get the latest email synchronously
-      const emailToLog = currentUserEmailRef.current || 'System Action';
+      const actor = currentUser?.displayName || 'System Action';
 
       const newLog: SystemLog = {
         id: makeLogId(),
@@ -200,12 +184,11 @@ export function App() {
         details,
         eventId,
         type,
-        userEmail: emailToLog
+        userEmail: actor
       };
 
       setLogs(prev => [newLog, ...prev]);
 
-      // Persist to shared Supabase `system_logs` table so all admins see it in Archive
       const client = getSupabaseClient();
       if (client && !systemLogsMissingRef.current) {
         const { error } = await client.from('system_logs').insert({
@@ -228,199 +211,66 @@ export function App() {
         }
       }
     },
-    [] // No longer depends on state
+    [currentUser?.displayName]
   );
 
-  // ═══════════════════════════════════════════════════════════
-  // Administrator authentication + admin_users authorization
-  // ═══════════════════════════════════════════════════════════
-
+  // Log login once per session
   useEffect(() => {
-    const client = getSupabaseClient();
-
-    if (!client) {
-      setIsAuthenticated(false);
-      setIsAuthorizedAdmin(false);
-      setIsAuthChecking(false);
-      return;
+    if (currentUser && hasLoggedInRef.current !== currentUser.username) {
+      hasLoggedInRef.current = currentUser.username;
+      void pushLog(
+        'Admin Login',
+        `${currentUser.displayName} (${currentUser.username}) signed in.`,
+        'success'
+      );
     }
+    if (!currentUser) {
+      hasLoggedInRef.current = null;
+    }
+  }, [currentUser, pushLog]);
 
-    let mounted = true;
-
-    const authorizeSession = async (session: any) => {
-      if (!mounted) return;
-
-      if (!session?.user) {
-        setIsAuthenticated(false);
-        setIsAuthorizedAdmin(false);
-        setCurrentUserEmail(null);
-        currentUserEmailRef.current = null;
-        loggedSessionEmailRef.current = null;
-        setIsAuthChecking(false);
-        return;
-      }
-
-      setIsAuthChecking(true);
-      setIsAuthenticated(true);
-      setIsAuthorizedAdmin(false);
-
-      const email = session.user.email?.trim().toLowerCase();
-
-      if (!email) {
-        await client.auth.signOut();
-        if (!mounted) return;
-        setIsAuthenticated(false);
-        setIsAuthorizedAdmin(false);
-        setCurrentUserEmail(null);
-        currentUserEmailRef.current = null;
-        loggedSessionEmailRef.current = null;
-        setAuthError('The authenticated account does not have a valid email address.');
-        setIsAuthChecking(false);
-        return;
-      }
-
-      try {
-        const { data: admin, error } = await client
-          .from('admin_users')
-          .select('id, email, is_active')
-          .eq('email', email)
-          .eq('is_active', true)
-          .maybeSingle();
-
-        if (!mounted) return;
-
-        if (error) {
-          console.error('Administrator authorization check failed:', error);
-          await client.auth.signOut();
-          if (!mounted) return;
-          setIsAuthenticated(false);
-          setIsAuthorizedAdmin(false);
-          setCurrentUserEmail(null);
-          currentUserEmailRef.current = null;
-          loggedSessionEmailRef.current = null;
-          setAuthError('Administrator authorization could not be verified.');
-          setIsAuthChecking(false);
-          return;
-        }
-
-        if (!admin) {
-          await client.auth.signOut();
-          if (!mounted) return;
-          setIsAuthenticated(false);
-          setIsAuthorizedAdmin(false);
-          setCurrentUserEmail(null);
-          currentUserEmailRef.current = null;
-          loggedSessionEmailRef.current = null;
-          setAuthError('This account is not authorized to access MYRRH Registry.');
-          setIsAuthChecking(false);
-          return;
-        }
-
-        // SUCCESSFUL LOGIN
-        setIsAuthenticated(true);
-        setIsAuthorizedAdmin(true);
-        setCurrentUserEmail(email);
-        currentUserEmailRef.current = email; // <--- Set the ref immediately
-        setAuthError(null);
-        setIsAuthChecking(false);
-
-        // Log the login event once per session transition
-        if (loggedSessionEmailRef.current !== email) {
-          loggedSessionEmailRef.current = email;
-          pushLog(
-            'Admin Login',
-            `Administrator ${email} successfully logged in.`,
-            'success'
-          );
-        }
-
-      } catch (error) {
-        console.error('Administrator authentication failed:', error);
-        try { await client.auth.signOut(); } catch (e) {}
-        if (!mounted) return;
-        setIsAuthenticated(false);
-        setIsAuthorizedAdmin(false);
-        setCurrentUserEmail(null);
-        currentUserEmailRef.current = null;
-        loggedSessionEmailRef.current = null;
-        setAuthError('Administrator authorization could not be verified.');
-        setIsAuthChecking(false);
-      }
-    };
-
-    const checkSession = async () => {
-      try {
-        const { data: { session }, error } = await client.auth.getSession();
-        if (!mounted) return;
-        if (error) {
-          setIsAuthenticated(false);
-          setIsAuthorizedAdmin(false);
-          setCurrentUserEmail(null);
-          currentUserEmailRef.current = null;
-          setIsAuthChecking(false);
-          return;
-        }
-        await authorizeSession(session);
-      } catch (error) {
-        if (mounted) {
-          setIsAuthenticated(false);
-          setIsAuthorizedAdmin(false);
-          setCurrentUserEmail(null);
-          currentUserEmailRef.current = null;
-          setIsAuthChecking(false);
-        }
-      }
-    };
-
-    void checkSession();
-
-    const { data: { subscription } } = client.auth.onAuthStateChange((_event, session) => {
-      window.setTimeout(() => {
-        if (mounted) {
-          void authorizeSession(session);
-        }
-      }, 0);
-    });
-
-    return () => {
-      mounted = false;
-      subscription.unsubscribe();
-    };
-  }, [supabaseConfig?.url, supabaseConfig?.anonKey, pushLog]); // Added pushLog to dependency array
-
-  // ── Persist non-authoritative UI logs only ─────────────────
+  // ── Persist local logs ─────────────────────────────────────
 
   useEffect(() => {
     localStorage.setItem('aurum_logs', JSON.stringify(logs));
   }, [logs]);
 
   // ═══════════════════════════════════════════════════════════
-  // Load shared admin_users & system_logs from Supabase
+  // Role guard for activeTab (safety net)
+  // ═══════════════════════════════════════════════════════════
+
+  useEffect(() => {
+    if (!permissions) return;
+    if (activeTab === 'templates' && !permissions.canManageTemplates)
+      setActiveTab('events');
+    if (activeTab === 'archive' && !permissions.canArchive)
+      setActiveTab('events');
+    if (activeTab === 'supabase' && !permissions.canEditEventForm)
+      setActiveTab('events');
+  }, [activeTab, permissions]);
+
+  // ═══════════════════════════════════════════════════════════
+  // Load shared logs & admin users from Supabase
   // ═══════════════════════════════════════════════════════════
 
   const refreshAdminLogs = useCallback(async () => {
     const client = getSupabaseClient();
-    if (!client || !isAuthenticated || !isAuthorizedAdmin) return;
+    if (!client || !currentUser) return;
 
-    const [
-      { data: adminRows, error: adminError },
-      { data: logRows, error: logError }
-    ] = await Promise.all([
-      client.from('admin_users').select('id, email, is_active').order('email', { ascending: true }),
-      client.from('system_logs').select('*').order('timestamp', { ascending: false }).limit(250)
-    ]);
+    // Hardcoded known users (archive display)
+    setAdminUsers(
+      getKnownUsers().map(u => ({
+        id: u.username,
+        email: `${u.displayName} (@${u.username})`,
+        is_active: true
+      }))
+    );
 
-    if (adminError) {
-      console.warn('Supabase admin_users load error:', adminError);
-    } else if (adminRows) {
-      setAdminUsers(
-        adminRows.map((row: any) => ({
-          id: row.id,
-          email: String(row.email || '').trim().toLowerCase(),
-          is_active: Boolean(row.is_active)
-        }))
-      );
-    }
+    const { data: logRows, error: logError } = await client
+      .from('system_logs')
+      .select('*')
+      .order('timestamp', { ascending: false })
+      .limit(250);
 
     if (logError) {
       if (isMissingTableError(logError)) {
@@ -444,28 +294,23 @@ export function App() {
       }));
 
       setLogs(prev => {
-        const mergedMap = new Map<string, SystemLog>();
-        for (const item of remoteLogs) {
-          mergedMap.set(item.id, item);
-        }
-        for (const item of prev) {
-          if (!mergedMap.has(item.id)) {
-            mergedMap.set(item.id, item);
-          }
-        }
-        return Array.from(mergedMap.values()).sort(
-          (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+        const merged = new Map<string, SystemLog>();
+        for (const item of remoteLogs) merged.set(item.id, item);
+        for (const item of prev) if (!merged.has(item.id)) merged.set(item.id, item);
+        return Array.from(merged.values()).sort(
+          (a, b) =>
+            new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
         );
       });
     }
-  }, [isAuthenticated, isAuthorizedAdmin]);
+  }, [currentUser]);
 
   // ═══════════════════════════════════════════════════════════
-  // Load from Supabase + join campers
+  // Load events + registrations + campers
   // ═══════════════════════════════════════════════════════════
 
   useEffect(() => {
-    if (!isAuthenticated || !isAuthorizedAdmin) {
+    if (!currentUser) {
       setEvents([]);
       setSubmissions([]);
       setAdminUsers([]);
@@ -483,10 +328,13 @@ export function App() {
         { data: registrationRows, error: registrationError }
       ] = await Promise.all([
         client.from('events').select('*').order('created_at', { ascending: false }),
-        client.from('registrations').select(`
+        client
+          .from('registrations')
+          .select(`
             *,
             campers (id, submission_id, full_name, badge_name, age, grade_level, gender, sort_order)
-          `).order('submitted_at', { ascending: false })
+          `)
+          .order('submitted_at', { ascending: false })
       ]);
 
       if (cancelled) return;
@@ -514,7 +362,6 @@ export function App() {
           externalLink: row.external_link ?? undefined,
           isMultiPart: row.is_multi_part ?? undefined
         }));
-
         if (!hasSyncedRef.current) hasSyncedRef.current = true;
         setEvents(mappedEvents);
       }
@@ -530,10 +377,14 @@ export function App() {
           data: row.data || {},
           notes: row.notes || undefined,
           campers: Array.isArray(row.campers)
-            ? row.campers.slice().sort((a: any, b: any) => (a.sort_order ?? 0) - (b.sort_order ?? 0)).map(mapCamperRow)
+            ? row.campers
+                .slice()
+                .sort(
+                  (a: any, b: any) => (a.sort_order ?? 0) - (b.sort_order ?? 0)
+                )
+                .map(mapCamperRow)
             : []
         }));
-
         setSubmissions(mappedSubmissions);
       }
 
@@ -541,47 +392,52 @@ export function App() {
     };
 
     void loadFromSupabase();
+    return () => {
+      cancelled = true;
+    };
+  }, [supabaseConfig?.url, supabaseConfig?.anonKey, currentUser, refreshAdminLogs]);
 
-    return () => { cancelled = true; };
-  }, [supabaseConfig?.url, supabaseConfig?.anonKey, isAuthenticated, isAuthorizedAdmin, refreshAdminLogs]);
-
-  // Refresh shared admin logs whenever switching to the Archive tab
   useEffect(() => {
-    if (activeTab === 'archive' && isAuthenticated && isAuthorizedAdmin) {
+    if (activeTab === 'archive' && currentUser && permissions?.canArchive) {
       void refreshAdminLogs();
     }
-  }, [activeTab, isAuthenticated, isAuthorizedAdmin, refreshAdminLogs]);
+  }, [activeTab, currentUser, permissions?.canArchive, refreshAdminLogs]);
 
-  // ── Hash routing ────────────────────────────────────────────
+  // ── Hash routing ──────────────────────────────────────────
 
   useEffect(() => {
     const handleHashChange = () => {
       const hash = window.location.hash || '';
       const camperMatch = hash.match(CAMPER_LIST_HASH_RE);
-
       if (camperMatch) {
         setCamperListEventId(camperMatch[1]);
         setPublicEventId(null);
         return;
       }
-
       const formMatch = hash.match(PUBLIC_FORM_HASH_RE);
       setPublicEventId(formMatch ? formMatch[1] : null);
       setCamperListEventId(null);
     };
-
     handleHashChange();
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
-  // ── Handler: Add or Update Event ────────────────────────────
+  // ── Handler: Save Event (admin only) ──────────────────────
 
-  const handleSaveEvent = async (savedEvent: RegistrationEvent): Promise<boolean> => {
+  const handleSaveEvent = async (
+    savedEvent: RegistrationEvent
+  ): Promise<boolean> => {
+    if (!permissions?.canEditEventForm) {
+      alert('You do not have permission to create or edit events.');
+      return false;
+    }
+
     const client = getSupabaseClient();
-
     if (!client) {
-      alert('The event was NOT saved because the Supabase database is unavailable. Please check the connection and try again.');
+      alert(
+        'The event was NOT saved because the Supabase database is unavailable. Please check the connection and try again.'
+      );
       return false;
     }
 
@@ -643,33 +499,42 @@ export function App() {
     let persistedRow: any = null;
     let error: any = null;
 
-    const attemptUpsert = async (row: Record<string, any>) => {
-      return client.from('events').upsert(row, { onConflict: 'id' }).select('*').single();
-    };
+    const attemptUpsert = async (row: Record<string, any>) =>
+      client.from('events').upsert(row, { onConflict: 'id' }).select('*').single();
 
     ({ data: persistedRow, error } = await attemptUpsert(dbRowFull));
-
-    if (error && (error.message?.includes('external_link') || error.message?.includes('is_multi_part') || error.code === '42703')) {
+    if (
+      error &&
+      (error.message?.includes('external_link') ||
+        error.message?.includes('is_multi_part') ||
+        error.code === '42703')
+    ) {
       ({ data: persistedRow, error } = await attemptUpsert(dbRowCore));
     }
-
     if (error && (error.code === '23505' || error.message?.includes('events_slug_key'))) {
       const suffix = `-${Date.now().toString(36)}`;
-      const deduplicatedSlug = eventToSave.slug + suffix;
-      eventToSave.slug = deduplicatedSlug;
-      dbRowFull.slug = deduplicatedSlug;
-      dbRowCore.slug = deduplicatedSlug;
-
+      const dedup = eventToSave.slug + suffix;
+      eventToSave.slug = dedup;
+      dbRowFull.slug = dedup;
+      dbRowCore.slug = dedup;
       ({ data: persistedRow, error } = await attemptUpsert(dbRowFull));
-
-      if (error && (error.message?.includes('external_link') || error.message?.includes('is_multi_part') || error.code === '42703')) {
+      if (
+        error &&
+        (error.message?.includes('external_link') ||
+          error.message?.includes('is_multi_part') ||
+          error.code === '42703')
+      ) {
         ({ data: persistedRow, error } = await attemptUpsert(dbRowCore));
       }
     }
 
     if (error || !persistedRow) {
       console.error('Supabase event save error:', error);
-      alert(`Event was NOT saved. No public registration link has been created.\n\n${error?.message || 'Supabase did not return the saved event.'}`);
+      alert(
+        `Event was NOT saved. No public registration link has been created.\n\n${
+          error?.message || 'Supabase did not return the saved event.'
+        }`
+      );
       return false;
     }
 
@@ -696,7 +561,9 @@ export function App() {
 
     setEvents(prev => {
       const exists = prev.some(e => e.id === persistedEvent.id);
-      return exists ? prev.map(e => e.id === persistedEvent.id ? persistedEvent : e) : [persistedEvent, ...prev];
+      return exists
+        ? prev.map(e => (e.id === persistedEvent.id ? persistedEvent : e))
+        : [persistedEvent, ...prev];
     });
 
     setIsFormBuilderOpen(false);
@@ -704,7 +571,9 @@ export function App() {
 
     pushLog(
       existingEvent ? 'Event Updated' : 'Event Created',
-      existingEvent ? `Updated registration site "${persistedEvent.title}"` : `Created new registration site "${persistedEvent.title}"`,
+      existingEvent
+        ? `Updated registration site "${persistedEvent.title}"`
+        : `Created new registration site "${persistedEvent.title}"`,
       'info',
       persistedEvent.id
     );
@@ -712,93 +581,105 @@ export function App() {
     return true;
   };
 
-  // ── Handler: Select Template ────────────────────────────────
+  // ── Handler: Select Template (admin only) ─────────────────
 
   const handleSelectTemplate = (template: FormTemplate) => {
+    if (!permissions?.canManageTemplates) return;
     const draft: Partial<RegistrationEvent> = {
       title: template.defaultTitle,
       type: template.defaultType,
       category: template.category,
       description: template.defaultDescription,
       fields: template.fields,
-      submitButtonText: template.defaultType === 'pre-registration' ? 'Submit Pre-Registration' : 'Confirm Registration',
-      successMessage: 'Thank you! Your registration details have been received.'
+      submitButtonText:
+        template.defaultType === 'pre-registration'
+          ? 'Submit Pre-Registration'
+          : 'Confirm Registration',
+      successMessage:
+        'Thank you! Your registration details have been received.'
     };
-
     setEditingEvent(draft);
     setIsFormBuilderOpen(true);
   };
 
-  // ── Handler: Archive Event ──────────────────────────────────
+  // ── Handler: Archive Event (admin only) ───────────────────
 
   const handleArchiveEvent = async (eventId: string) => {
+    if (!permissions?.canArchive) {
+      alert('You do not have permission to archive events.');
+      return;
+    }
     const ev = events.find(e => e.id === eventId);
     if (!ev) return;
 
-    setEvents(prev => prev.map(e => e.id === eventId ? { ...e, status: 'archived' as const } : e));
+    setEvents(prev =>
+      prev.map(e => (e.id === eventId ? { ...e, status: 'archived' as const } : e))
+    );
 
-    pushLog('Event Archived', `Archived site "${ev.title}" to History Vault`, 'warning', eventId);
+    pushLog(
+      'Event Archived',
+      `Archived site "${ev.title}" to History Vault`,
+      'warning',
+      eventId
+    );
 
     const client = getSupabaseClient();
     if (client) {
-      const { error } = await client.from('events').update({ status: 'archived' }).eq('id', eventId);
+      const { error } = await client
+        .from('events')
+        .update({ status: 'archived' })
+        .eq('id', eventId);
       if (error) console.warn('Supabase archive error:', error);
     }
   };
 
-  // ── Handler: Delete Event ──────────────────────────────────
+  // ── Handler: Delete Event (admin only) ────────────────────
 
   const handleDeleteEvent = async (eventId: string) => {
+    if (!permissions?.canDeleteChurch) {
+      alert('You do not have permission to delete events.');
+      return;
+    }
     const ev = events.find(e => e.id === eventId);
     if (!ev) return;
 
     const confirmed = window.confirm(
-      `Are you sure you want to PERMANENTLY DELETE "${ev.title}"?\n\nThis will delete the event AND all ${submissions.filter(s => s.eventId === eventId).length} registration(s) and camper records associated with it. This cannot be undone.`
+      `Are you sure you want to PERMANENTLY DELETE "${ev.title}"?\n\nThis will delete the event AND all ${
+        submissions.filter(s => s.eventId === eventId).length
+      } registration(s) and camper records associated with it. This cannot be undone.`
     );
-
     if (!confirmed) return;
 
     const client = getSupabaseClient();
-
     if (client) {
-      // Delete all campers for all submissions of this event
       const { error: camperErr } = await client
         .from('campers')
         .delete()
         .eq('event_id', eventId);
+      if (camperErr) console.warn('Error deleting campers:', camperErr);
 
-      if (camperErr) {
-        console.warn('Error deleting campers:', camperErr);
-      }
-
-      // Delete all registrations for this event
       const { error: regErr } = await client
         .from('registrations')
         .delete()
         .eq('event_id', eventId);
-
       if (regErr) {
         alert(`Could not delete registrations from Supabase: ${regErr.message}`);
         return;
       }
 
-      // Delete the event itself
       const { error: eventErr } = await client
         .from('events')
         .delete()
         .eq('id', eventId);
-
       if (eventErr) {
         alert(`Could not delete event from Supabase: ${eventErr.message}`);
         return;
       }
     }
 
-    // Update Local State
     setEvents(prev => prev.filter(e => e.id !== eventId));
     setSubmissions(prev => prev.filter(s => s.eventId !== eventId));
 
-    // Log the deletion
     pushLog(
       'Event Deleted',
       `Permanently deleted site "${ev.title}" and all associated records`,
@@ -807,26 +688,38 @@ export function App() {
     );
   };
 
-  // ── Handler: Restore Event ──────────────────────────────────
+  // ── Handler: Restore Event (admin only) ───────────────────
 
   const handleRestoreEvent = async (eventId: string) => {
+    if (!permissions?.canArchive) {
+      alert('You do not have permission to restore events.');
+      return;
+    }
     const ev = events.find(e => e.id === eventId);
     if (!ev) return;
 
-    setEvents(prev => prev.map(e => e.id === eventId ? { ...e, status: 'active' as const } : e));
+    setEvents(prev =>
+      prev.map(e => (e.id === eventId ? { ...e, status: 'active' as const } : e))
+    );
 
-    pushLog('Event Restored', `Restored site "${ev.title}" back to active dashboard`, 'success', eventId);
+    pushLog(
+      'Event Restored',
+      `Restored site "${ev.title}" back to active dashboard`,
+      'success',
+      eventId
+    );
 
     const client = getSupabaseClient();
     if (client) {
-      const { error } = await client.from('events').update({ status: 'active' }).eq('id', eventId);
+      const { error } = await client
+        .from('events')
+        .update({ status: 'active' })
+        .eq('id', eventId);
       if (error) console.warn('Supabase restore error:', error);
     }
   };
 
-  // ═══════════════════════════════════════════════════════════
-  // Update Submission Data
-  // ═══════════════════════════════════════════════════════════
+  // ── Handler: Update Submission Data (admin + manager) ─────
 
   const handleUpdateSubmissionData = async (
     submissionId: string,
@@ -835,6 +728,11 @@ export function App() {
     updatedStatus?: SubmissionStatus,
     updatedCampers?: CamperItem[]
   ) => {
+    if (!permissions?.canEditCamperDetails) {
+      alert('You do not have permission to edit camper or submission details.');
+      return;
+    }
+
     setSubmissions(prev =>
       prev.map(s => {
         if (s.id !== submissionId) return s;
@@ -855,45 +753,70 @@ export function App() {
     if (updatedNotes !== undefined) patch.notes = updatedNotes;
     if (updatedStatus !== undefined) patch.status = updatedStatus;
 
-    const { error } = await client.from('registrations').update(patch).eq('id', submissionId);
-
+    const { error } = await client
+      .from('registrations')
+      .update(patch)
+      .eq('id', submissionId);
     if (error) console.warn('Supabase submission update error:', error);
 
     if (updatedCampers !== undefined) {
       const sub = submissions.find(s => s.id === submissionId);
-      const eventId = sub?.eventId || '';
-      await persistCampers(client, submissionId, eventId, updatedCampers);
+      await persistCampers(client, submissionId, sub?.eventId || '', updatedCampers);
     }
   };
 
-  // ── Handler: Update Submission Status ──────────────────────
+  // ── Handler: Update Submission Status (admin + manager) ───
 
-  const handleUpdateSubmissionStatus = (submissionId: string, newStatus: SubmissionStatus) => {
-    setSubmissions(prev => prev.map(s => s.id === submissionId ? { ...s, status: newStatus } : s));
+  const handleUpdateSubmissionStatus = (
+    submissionId: string,
+    newStatus: SubmissionStatus
+  ) => {
+    if (!permissions?.canConfirmPayment) {
+      alert('You do not have permission to change submission status.');
+      return;
+    }
+
+    setSubmissions(prev =>
+      prev.map(s => (s.id === submissionId ? { ...s, status: newStatus } : s))
+    );
 
     const client = getSupabaseClient();
     if (client) {
-      client.from('registrations').update({ status: newStatus }).eq('id', submissionId).then(({ error }) => {
-        if (error) console.warn('Supabase submission status update error:', error);
-      });
+      client
+        .from('registrations')
+        .update({ status: newStatus })
+        .eq('id', submissionId)
+        .then(({ error }) => {
+          if (error) console.warn('Supabase submission status update error:', error);
+        });
     }
   };
 
-  // ── Handler: Delete Submission ──────────────────────────────
+  // ── Handler: Delete Submission (admin only) ───────────────
 
   const handleDeleteSubmission = async (submissionId: string) => {
-    const client = getSupabaseClient();
-
-    if (client) {
-      const { error: camperErr } = await client.from('campers').delete().eq('submission_id', submissionId);
-      if (camperErr) console.warn('Supabase campers delete error:', camperErr);
+    if (!permissions?.canDeleteChurch) {
+      alert('You do not have permission to delete church entries.');
+      return;
     }
 
+    const client = getSupabaseClient();
     if (client) {
-      const { error: regErr } = await client.from('registrations').delete().eq('id', submissionId);
+      const { error: camperErr } = await client
+        .from('campers')
+        .delete()
+        .eq('submission_id', submissionId);
+      if (camperErr) console.warn('Supabase campers delete error:', camperErr);
+
+      const { error: regErr } = await client
+        .from('registrations')
+        .delete()
+        .eq('id', submissionId);
       if (regErr) {
         console.error('Supabase submission delete error:', regErr);
-        alert(`Could not delete this registration from Supabase.\n\n${regErr.message}`);
+        alert(
+          `Could not delete this registration from Supabase.\n\n${regErr.message}`
+        );
         return;
       }
     }
@@ -901,9 +824,10 @@ export function App() {
     setSubmissions(prev => prev.filter(s => s.id !== submissionId));
   };
 
-  // ── AI Assistant Quick Actions Router ──────────────────────
+  // ── AI Assistant Router (admin only) ──────────────────────
 
   const handleAIAction = (actionType: string, payload?: any) => {
+    if (!permissions?.canEditEventForm) return;
     if (actionType === 'create_event' && payload && typeof payload === 'object') {
       setEditingEvent(payload);
       setIsFormBuilderOpen(true);
@@ -924,30 +848,24 @@ export function App() {
     }
   };
 
-  // ── Handler: Admin Logout ───────────────────────────────────
+  // ── Handler: Logout ───────────────────────────────────────
 
   const handleLogout = async () => {
-    const email = currentUserEmailRef.current;
-    if (email) {
-      await pushLog('Admin Logout', `Administrator ${email} signed out.`, 'info');
+    if (currentUser) {
+      await pushLog(
+        'Admin Logout',
+        `${currentUser.displayName} (${currentUser.username}) signed out.`,
+        'info'
+      );
     }
 
-    const client = getSupabaseClient();
-    if (client) {
-      try {
-        await client.auth.signOut();
-      } catch (error) {
-        console.error('Supabase logout error:', error);
-      }
-    }
-
-    setIsAuthenticated(false);
-    setIsAuthorizedAdmin(false);
-    setCurrentUserEmail(null);
-    currentUserEmailRef.current = null;
-    loggedSessionEmailRef.current = null;
+    logoutUser();
+    hasLoggedInRef.current = null;
+    setCurrentUser(null);
+    setEvents([]);
+    setSubmissions([]);
     setAdminUsers([]);
-    setAuthError(null);
+    setActiveTab('events');
     setIsFormBuilderOpen(false);
     setEditingEvent(undefined);
     setIsAIAssistantOpen(false);
@@ -975,48 +893,23 @@ export function App() {
   }
 
   // ═══════════════════════════════════════════════════════════
-  // ADMIN AUTHENTICATION GUARD
+  // AUTH GUARD
   // ═══════════════════════════════════════════════════════════
 
-  if (isAuthChecking) {
-    return (
-      <div className="min-h-screen bg-[#070d19] flex items-center justify-center px-4">
-        <div className="text-center">
-          <div className="w-10 h-10 mx-auto border-4 border-slate-700 border-t-amber-400 rounded-full animate-spin" />
-          <p className="mt-4 text-sm text-slate-400">Verifying administrator session...</p>
-        </div>
-      </div>
-    );
+  if (!currentUser || !permissions) {
+    return <LoginPage onAuthenticated={user => setCurrentUser(user)} />;
   }
-
-  if (!isAuthenticated || !isAuthorizedAdmin) {
-    return (
-      <div>
-        {authError && (
-          <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 max-w-lg w-[calc(100%-2rem)] rounded-xl border border-red-500/30 bg-red-950/90 px-4 py-3 text-sm text-red-200 shadow-xl">
-            {authError}
-          </div>
-        )}
-        <LoginPage
-          onAuthenticated={() => {
-            setAuthError(null);
-            setIsAuthChecking(true);
-          }}
-        />
-      </div>
-    );
-  }
-
-  // ── Selected event for per-event data page ─────────────────
-
-  const eventDataViewEvent = eventDataViewId ? events.find(e => e.id === eventDataViewId) || null : null;
 
   // ═══════════════════════════════════════════════════════════
   // ADMIN DASHBOARD
   // ═══════════════════════════════════════════════════════════
 
+  const eventDataViewEvent = eventDataViewId
+    ? events.find(e => e.id === eventDataViewId) || null
+    : null;
+
   return (
-    <div className="min-h-screen bg-[#070d19] text-slate-100 flex flex-col font-sans selection:bg-amber-500 selection:text-slate-950">
+    <div className="min-h-screen min-h-dvh bg-[#070d19] text-slate-100 flex flex-col font-sans selection:bg-amber-500 selection:text-slate-950">
       <Navbar
         activeTab={activeTab}
         setActiveTab={tab => {
@@ -1024,12 +917,17 @@ export function App() {
           setActiveTab(tab);
         }}
         onOpenNewEvent={() => {
+          if (!permissions.canEditEventForm) return;
           setEditingEvent(undefined);
           setIsFormBuilderOpen(true);
         }}
-        onToggleAIAssistant={() => setIsAIAssistantOpen(!isAIAssistantOpen)}
+        onToggleAIAssistant={() => {
+          if (!permissions.canEditEventForm) return;
+          setIsAIAssistantOpen(!isAIAssistantOpen);
+        }}
         onLogout={handleLogout}
-        userEmail={currentUserEmail}
+        user={currentUser}
+        permissions={permissions}
         supabaseConfig={supabaseConfig}
         eventsCount={events.filter(e => e.status !== 'archived').length}
       />
@@ -1043,6 +941,7 @@ export function App() {
             onUpdateSubmissionStatus={handleUpdateSubmissionStatus}
             onUpdateSubmissionData={handleUpdateSubmissionData}
             onDeleteSubmission={handleDeleteSubmission}
+            permissions={permissions}
           />
         ) : (
           <>
@@ -1051,10 +950,12 @@ export function App() {
                 events={events}
                 submissions={submissions}
                 onOpenNewEvent={() => {
+                  if (!permissions.canEditEventForm) return;
                   setEditingEvent(undefined);
                   setIsFormBuilderOpen(true);
                 }}
                 onEditEvent={event => {
+                  if (!permissions.canEditEventForm) return;
                   setEditingEvent(event);
                   setIsFormBuilderOpen(true);
                 }}
@@ -1066,10 +967,11 @@ export function App() {
                 onViewSubmissions={eventId => {
                   setEventDataViewId(eventId);
                 }}
+                permissions={permissions}
               />
             )}
 
-            {activeTab === 'templates' && (
+            {activeTab === 'templates' && permissions.canManageTemplates && (
               <TemplatesView onSelectTemplate={handleSelectTemplate} />
             )}
 
@@ -1078,10 +980,11 @@ export function App() {
                 events={events}
                 submissions={submissions}
                 selectedEventId={selectedSubmissionsEventId}
+                permissions={permissions}
               />
             )}
 
-            {activeTab === 'archive' && (
+            {activeTab === 'archive' && permissions.canArchive && (
               <ArchiveView
                 events={events}
                 submissions={submissions}
@@ -1093,7 +996,7 @@ export function App() {
               />
             )}
 
-            {activeTab === 'supabase' && (
+            {activeTab === 'supabase' && permissions.canEditEventForm && (
               <div className="py-4">
                 <SupabaseModal
                   config={supabaseConfig}
@@ -1106,7 +1009,7 @@ export function App() {
         )}
       </main>
 
-      {isFormBuilderOpen && (
+      {isFormBuilderOpen && permissions.canEditEventForm && (
         <FormBuilderModal
           initialEvent={editingEvent}
           onClose={() => {
@@ -1117,13 +1020,15 @@ export function App() {
         />
       )}
 
-      <AIAssistantDrawer
-        isOpen={isAIAssistantOpen}
-        onClose={() => setIsAIAssistantOpen(false)}
-        events={events}
-        totalSubmissions={submissions.length}
-        onSelectAction={handleAIAction}
-      />
+      {isAIAssistantOpen && permissions.canEditEventForm && (
+        <AIAssistantDrawer
+          isOpen={isAIAssistantOpen}
+          onClose={() => setIsAIAssistantOpen(false)}
+          events={events}
+          totalSubmissions={submissions.length}
+          onSelectAction={handleAIAction}
+        />
+      )}
 
       <footer className="glass-panel border-t border-slate-800/80 py-6 mt-12 text-center text-xs text-slate-400">
         <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-3">

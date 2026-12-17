@@ -1,20 +1,21 @@
 import React, { useState } from 'react';
 import { RegistrationEvent, RegistrationSubmission } from '../types';
-import { 
-  Globe, 
-  Users, 
-  CheckCircle2, 
-  Search, 
-  PlusCircle, 
-  Calendar, 
-  MapPin, 
-  ExternalLink, 
-  Table, 
-  Copy, 
-  Check, 
-  Edit, 
+import { Permissions } from '../lib/auth';
+import {
+  Globe,
+  Users,
+  CheckCircle2,
+  Search,
+  PlusCircle,
+  Calendar,
+  MapPin,
+  ExternalLink,
+  Table,
+  Copy,
+  Check,
+  Edit,
   Archive,
-  Trash2, // <-- 1. Make sure Trash2 is imported
+  Trash2,
   Layers
 } from 'lucide-react';
 
@@ -24,9 +25,10 @@ interface EventsViewProps {
   onOpenNewEvent: () => void;
   onEditEvent: (event: RegistrationEvent) => void;
   onArchiveEvent: (eventId: string) => void;
-  onDeleteEvent: (eventId: string) => void; // <-- 2. Make sure this prop is here
+  onDeleteEvent: (eventId: string) => void;
   onOpenPublicForm: (event: RegistrationEvent) => void;
   onViewSubmissions: (eventId: string) => void;
+  permissions: Permissions;
 }
 
 export const EventsView: React.FC<EventsViewProps> = ({
@@ -35,19 +37,21 @@ export const EventsView: React.FC<EventsViewProps> = ({
   onOpenNewEvent,
   onEditEvent,
   onArchiveEvent,
-  onDeleteEvent, // <-- 3. Make sure this is destructured
+  onDeleteEvent,
   onOpenPublicForm,
-  onViewSubmissions
+  onViewSubmissions,
+  permissions
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const activeEvents = events.filter(e => e.status !== 'archived');
 
-  const filteredEvents = activeEvents.filter(e => 
-    e.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    e.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    e.category.toLowerCase().includes(searchQuery.toLowerCase())
+  const filteredEvents = activeEvents.filter(
+    e =>
+      e.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      e.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      e.category.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
   const handleCopyLink = (event: RegistrationEvent) => {
@@ -63,11 +67,8 @@ export const EventsView: React.FC<EventsViewProps> = ({
 
   return (
     <div className="space-y-8 animate-fadeIn font-sans text-slate-100">
-      
       {/* Overview Stats Metrics */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-        
-        {/* Metric Card 1 */}
         <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 shadow-sm hover:border-slate-700 transition relative overflow-hidden group">
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
@@ -83,7 +84,6 @@ export const EventsView: React.FC<EventsViewProps> = ({
           <p className="text-xs text-slate-400">Ready for public submissions</p>
         </div>
 
-        {/* Metric Card 2 */}
         <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 shadow-sm hover:border-slate-700 transition relative overflow-hidden group">
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
@@ -96,10 +96,11 @@ export const EventsView: React.FC<EventsViewProps> = ({
           <div className="text-3xl font-black text-white mb-1">
             {submissions.length}
           </div>
-          <p className="text-xs text-slate-400">Stored safely in Supabase database</p>
+          <p className="text-xs text-slate-400">
+            Stored safely in Supabase database
+          </p>
         </div>
 
-        {/* Metric Card 3 */}
         <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 shadow-sm hover:border-slate-700 transition relative overflow-hidden group">
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
@@ -112,9 +113,10 @@ export const EventsView: React.FC<EventsViewProps> = ({
           <div className="text-xl font-bold text-amber-500 mb-1 flex items-center gap-2">
             All Systems Live
           </div>
-          <p className="text-xs text-slate-400">{activeEvents.length} sites publishing in real time</p>
+          <p className="text-xs text-slate-400">
+            {activeEvents.length} sites publishing in real time
+          </p>
         </div>
-
       </div>
 
       {/* Search Bar & Action Header */}
@@ -124,19 +126,21 @@ export const EventsView: React.FC<EventsViewProps> = ({
           <input
             type="text"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={e => setSearchQuery(e.target.value)}
             placeholder="Search events by title, tag, or location..."
             className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500 transition placeholder-slate-600 shadow-sm font-sans"
           />
         </div>
 
-        <button
-          onClick={onOpenNewEvent}
-          className="w-full sm:w-auto px-5 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm rounded-xl shadow-md shadow-amber-500/20 transition flex items-center justify-center gap-2"
-        >
-          <PlusCircle className="w-4 h-4 text-slate-950" />
-          <span>New Registration Site</span>
-        </button>
+        {permissions.canEditEventForm && (
+          <button
+            onClick={onOpenNewEvent}
+            className="w-full sm:w-auto px-5 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm rounded-xl shadow-md shadow-amber-500/20 transition flex items-center justify-center gap-2"
+          >
+            <PlusCircle className="w-4 h-4 text-slate-950" />
+            <span>New Registration Site</span>
+          </button>
+        )}
       </div>
 
       {/* Events Grid */}
@@ -145,18 +149,23 @@ export const EventsView: React.FC<EventsViewProps> = ({
           <Layers className="w-12 h-12 text-slate-600 mx-auto" />
           <h3 className="text-xl font-bold text-white">No Events Found</h3>
           <p className="text-slate-400 text-sm max-w-md mx-auto">
-            No active registration sites match your search criteria. Create a new event or select from starter templates.
+            No active registration sites match your search criteria.
+            {permissions.canEditEventForm
+              ? ' Create a new event or select from starter templates.'
+              : ''}
           </p>
-          <button
-            onClick={onOpenNewEvent}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 text-slate-950 font-bold text-sm shadow-md shadow-amber-500/20 hover:bg-amber-400 transition"
-          >
-            Create New Event
-          </button>
+          {permissions.canEditEventForm && (
+            <button
+              onClick={onOpenNewEvent}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 text-slate-950 font-bold text-sm shadow-md shadow-amber-500/20 hover:bg-amber-400 transition"
+            >
+              Create New Event
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {filteredEvents.map((event) => {
+          {filteredEvents.map(event => {
             const eventSubs = getSubmissionsForEvent(event.id);
             const totalCount = eventSubs.length;
 
@@ -169,18 +178,32 @@ export const EventsView: React.FC<EventsViewProps> = ({
                   {/* Tags & Counter */}
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-1.5">
-                      <span className={`badge ${event.type === 'pre-registration' ? 'badge-navy' : 'badge-gold'}`}>
-                        {event.type === 'pre-registration' ? 'Pre-Registration' : 'Registration'}
+                      <span
+                        className={`badge ${
+                          event.type === 'pre-registration'
+                            ? 'badge-navy'
+                            : 'badge-gold'
+                        }`}
+                      >
+                        {event.type === 'pre-registration'
+                          ? 'Pre-Registration'
+                          : 'Registration'}
                       </span>
                       <span className="badge badge-neutral capitalize">
                         {event.category}
                       </span>
                     </div>
 
-                    <span className={`text-xs font-bold flex items-center gap-1.5 ${
-                      totalCount > 0 ? 'text-amber-500' : 'text-slate-500'
-                    }`}>
-                      <Users className={`w-3.5 h-3.5 ${totalCount > 0 ? 'text-amber-500' : 'text-slate-500'}`} />
+                    <span
+                      className={`text-xs font-bold flex items-center gap-1.5 ${
+                        totalCount > 0 ? 'text-amber-500' : 'text-slate-500'
+                      }`}
+                    >
+                      <Users
+                        className={`w-3.5 h-3.5 ${
+                          totalCount > 0 ? 'text-amber-500' : 'text-slate-500'
+                        }`}
+                      />
                       <span>{totalCount}</span>
                     </span>
                   </div>
@@ -231,7 +254,11 @@ export const EventsView: React.FC<EventsViewProps> = ({
                           : 'text-slate-300 bg-slate-800 border-slate-700 hover:bg-slate-700'
                       }`}
                     >
-                      <Table className={`w-3.5 h-3.5 ${totalCount > 0 ? 'text-gold-300' : 'text-slate-400'}`} />
+                      <Table
+                        className={`w-3.5 h-3.5 ${
+                          totalCount > 0 ? 'text-gold-300' : 'text-slate-400'
+                        }`}
+                      />
                       <span>Data ({totalCount})</span>
                     </button>
                   </div>
@@ -244,7 +271,9 @@ export const EventsView: React.FC<EventsViewProps> = ({
                       {copiedId === event.id ? (
                         <>
                           <Check className="w-3.5 h-3.5 text-amber-500" />
-                          <span className="text-amber-500 font-bold">Copied!</span>
+                          <span className="text-amber-500 font-bold">
+                            Copied!
+                          </span>
                         </>
                       ) : (
                         <>
@@ -255,34 +284,38 @@ export const EventsView: React.FC<EventsViewProps> = ({
                     </button>
 
                     <div className="flex items-center gap-3">
-                      <button
-                        onClick={() => onEditEvent(event)}
-                        className="hover:text-white font-medium transition flex items-center gap-1"
-                      >
-                        <Edit className="w-3.5 h-3.5" />
-                        <span>Edit</span>
-                      </button>
+                      {permissions.canEditEventForm && (
+                        <button
+                          onClick={() => onEditEvent(event)}
+                          className="hover:text-white font-medium transition flex items-center gap-1"
+                        >
+                          <Edit className="w-3.5 h-3.5" />
+                          <span>Edit</span>
+                        </button>
+                      )}
 
-                      <button
-                        onClick={() => onArchiveEvent(event.id)}
-                        className="hover:text-amber-400 font-medium transition flex items-center gap-1"
-                      >
-                        <Archive className="w-3.5 h-3.5" />
-                        <span>Archive</span>
-                      </button>
+                      {permissions.canArchive && (
+                        <button
+                          onClick={() => onArchiveEvent(event.id)}
+                          className="hover:text-amber-400 font-medium transition flex items-center gap-1"
+                        >
+                          <Archive className="w-3.5 h-3.5" />
+                          <span>Archive</span>
+                        </button>
+                      )}
 
-                      {/* 4. THIS IS THE DELETE BUTTON THAT WAS MISSING */}
-                      <button
-                        onClick={() => onDeleteEvent(event.id)}
-                        className="hover:text-red-500 font-medium transition flex items-center gap-1"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Delete</span>
-                      </button>
+                      {permissions.canDeleteChurch && (
+                        <button
+                          onClick={() => onDeleteEvent(event.id)}
+                          className="hover:text-red-500 font-medium transition flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
-
               </div>
             );
           })}

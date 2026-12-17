@@ -11,6 +11,7 @@ import {
   printChurchRoster,
   downloadChurchRosterPdf
 } from '../lib/churchRosterExport';
+import { Permissions } from '../lib/auth';
 import { Pagination } from './Pagination';
 import {
   ArrowLeft,
@@ -33,15 +34,15 @@ import {
   User,
   UserPlus,
   Users,
-  X
+  X,
+  Copy,
+  Check
 } from 'lucide-react';
 
 // ═══════════════════════════════════════════════════════════════
 // Excel export helpers
 // ═══════════════════════════════════════════════════════════════
 
-// Keys that already have dedicated columns (or are internal) so they
-// are NOT repeated as raw "f_xxx" columns in the export.
 const EXPORT_HIDDEN_KEYS = new Set([
   'campers',
   'church_registration_code',
@@ -66,15 +67,12 @@ const EXPORT_HIDDEN_KEYS = new Set([
   'f_church_registration_code'
 ]);
 
-// f_pastor_email -> "Pastor Email"
 const prettyKey = (k: string) =>
   k
     .replace(/^f_/, '')
     .replace(/_/g, ' ')
     .replace(/\b\w/g, c => c.toUpperCase());
 
-// Plain values for the sheet. Strings stay strings, so phone numbers
-// keep their leading zeros.
 const cellValue = (val: unknown): string | number =>
   val == null
     ? ''
@@ -86,7 +84,6 @@ const cellValue = (val: unknown): string | number =>
     ? val
     : String(val);
 
-// 2026-11-09 14:30 (sortable, no locale surprises)
 const fmtDate = (d: string | number | Date) => {
   const x = new Date(d);
   const p = (n: number) => String(n).padStart(2, '0');
@@ -198,6 +195,7 @@ interface EventDataViewProps {
     updatedCampers?: CamperItem[]
   ) => void;
   onDeleteSubmission: (submissionId: string) => void;
+  permissions: Permissions;
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -209,65 +207,91 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
   onBack,
   onUpdateSubmissionStatus,
   onUpdateSubmissionData,
-  onDeleteSubmission
+  onDeleteSubmission,
+  permissions
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Pagination
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
 
-  // Inline editor state — one card at a time
   const [editingRowId, setEditingRowId] = useState<string | null>(null);
   const [editFieldsData, setEditFieldsData] = useState<Record<string, any>>({});
   const [editNotes, setEditNotes] = useState('');
   const [editStatus, setEditStatus] = useState<SubmissionStatus>('confirmed');
   const [editCampers, setEditCampers] = useState<CamperItem[]>([]);
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   const listTopRef = useRef<HTMLDivElement | null>(null);
 
-  // ── Group submissions by church code ──────────────────────
+  const handleCopyCode = (code: string) => {
+    if (!code) return;
+    navigator.clipboard.writeText(code);
+    setCopiedCode(code);
+    setTimeout(() => {
+      setCopiedCode(prev => (prev === code ? null : prev));
+    }, 2000);
+  };
+
   const groupedSubmissions = useMemo(() => {
     const groups: Record<string, RegistrationSubmission[]> = {};
-    
-    // Sort ascending first so the "primary" sub is the oldest (to keep church details stable)
+
     const sortedSubs = [...submissions].sort(
-      (a, b) => new Date(a.submitted_at).getTime() - new Date(b.submitted_at).getTime()
+      (a, b) =>
+        new Date(a.submitted_at).getTime() - new Date(b.submitted_at).getTime()
     );
 
     sortedSubs.forEach(sub => {
-      const code = sub.data.church_registration_code || sub.data.f_church_name || sub.id;
+      const code =
+        sub.data.church_registration_code || sub.data.f_church_name || sub.id;
       if (!groups[code]) groups[code] = [];
       groups[code].push(sub);
     });
 
-    return Object.values(groups).map(group => {
-      const primarySub = group[0];
-      const latestSub = group[group.length - 1];
-      const allCampers = group.flatMap(sub => resolveCampers(sub));
-      
-      return {
-        id: primarySub.id,
-        churchCode: String(primarySub.data.church_registration_code || primarySub.data.f_church_name || primarySub.id),
-        primarySub,
-        submissions: group,
-        allCampers,
-        latestDate: new Date(latestSub.submitted_at).getTime()
-      };
-    }).sort((a, b) => b.latestDate - a.latestDate); // Newest church at top
+    return Object.values(groups)
+      .map(group => {
+        const primarySub = group[0];
+        const latestSub = group[group.length - 1];
+        const allCampers = group.flatMap(sub => resolveCampers(sub));
+
+        return {
+          id: primarySub.id,
+          churchCode: String(
+            primarySub.data.church_registration_code ||
+              primarySub.data.f_church_name ||
+              primarySub.id
+          ),
+          primarySub,
+          submissions: group,
+          allCampers,
+          latestDate: new Date(latestSub.submitted_at).getTime()
+        };
+      })
+      .sort((a, b) => b.latestDate - a.latestDate);
   }, [submissions]);
 
-  // ── Filter groups ─────────────────────────────────────────
   const filteredGroups = useMemo(() => {
     if (!searchQuery.trim()) return groupedSubmissions;
     const q = searchQuery.toLowerCase();
 
     return groupedSubmissions.filter(group => {
       const sub = group.primarySub;
-      const church = String(sub.data.f_church_name || sub.data.f_company || '').toLowerCase();
-      const pastor = String(sub.data.f_church_pastor || sub.data.f_pastor_fullname || '').toLowerCase();
-      const leader = String(sub.data.f_delegation_head_name || sub.data.f_delegation_fullname || sub.data.f_name || '').toLowerCase();
-      const campersText = group.allCampers.map(c => `${c.fullName} ${c.badgeName}`).join(' ').toLowerCase();
+      const church = String(
+        sub.data.f_church_name || sub.data.f_company || ''
+      ).toLowerCase();
+      const pastor = String(
+        sub.data.f_church_pastor || sub.data.f_pastor_fullname || ''
+      ).toLowerCase();
+      const leader = String(
+        sub.data.f_delegation_head_name ||
+          sub.data.f_delegation_fullname ||
+          sub.data.f_name ||
+          ''
+      ).toLowerCase();
+      const campersText = group.allCampers
+        .map(c => `${c.fullName} ${c.badgeName}`)
+        .join(' ')
+        .toLowerCase();
 
       return (
         church.includes(q) ||
@@ -278,18 +302,15 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
     });
   }, [groupedSubmissions, searchQuery]);
 
-  // ── Reset to page 1 when filters change ───────────────────
   useEffect(() => {
     setPage(1);
   }, [searchQuery, pageSize]);
 
-  // ── Paginated slice ───────────────────────────────────────
   const paginatedGroups = useMemo(() => {
     const start = (page - 1) * pageSize;
     return filteredGroups.slice(start, start + pageSize);
   }, [filteredGroups, page, pageSize]);
 
-  // ── Scroll-to-top when page changes ───────────────────────
   useEffect(() => {
     if (listTopRef.current) {
       const top = listTopRef.current.offsetTop - 24;
@@ -297,22 +318,27 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
     }
   }, [page]);
 
-  // ── Derived stats ─────────────────────────────────────────
   const totalCampers = useMemo(
     () => groupedSubmissions.reduce((acc, g) => acc + g.allCampers.length, 0),
     [groupedSubmissions]
   );
   const totalPaid = useMemo(
-    () => groupedSubmissions.filter(g => g.submissions.some(s => s.status === 'paid')).length,
+    () =>
+      groupedSubmissions.filter(g =>
+        g.submissions.some(s => s.status === 'paid')
+      ).length,
     [groupedSubmissions]
   );
-  const uniqueChurches = useMemo(
-    () => groupedSubmissions.length,
-    [groupedSubmissions]
-  );
+  const uniqueChurches = useMemo(() => groupedSubmissions.length, [
+    groupedSubmissions
+  ]);
 
-  // ── Edit handlers ─────────────────────────────────────────
+  // ── Edit handlers (guarded) ───────────────────────────────
   const beginEdit = (sub: RegistrationSubmission) => {
+    if (!permissions.canEditCamperDetails) {
+      alert('You do not have permission to edit camper details.');
+      return;
+    }
     setEditingRowId(sub.id);
     setEditFieldsData({ ...sub.data });
     setEditNotes(sub.notes || '');
@@ -339,6 +365,7 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
   };
 
   const addEditCamper = () => {
+    if (!permissions.canEditCamperDetails) return;
     setEditCampers(prev => [
       ...prev,
       {
@@ -357,6 +384,11 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
   };
 
   const saveEdit = async (submissionId: string) => {
+    if (!permissions.canEditCamperDetails) {
+      alert('You do not have permission to edit camper details.');
+      return;
+    }
+
     onUpdateSubmissionData(
       submissionId,
       editFieldsData,
@@ -374,14 +406,13 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
     setEditingRowId(null);
   };
 
-  // ── Excel export (this event only, entire filtered set) ───
+  // ── Excel export ──────────────────────────────────────────
   const exportXLSX = () => {
     if (filteredGroups.length === 0) {
       alert('No records to export.');
       return;
     }
 
-    // Only custom fields not already shown as dedicated columns
     const extraKeys = Array.from(
       new Set(filteredGroups.flatMap(g => Object.keys(g.primarySub.data)))
     ).filter(k => !EXPORT_HIDDEN_KEYS.has(k));
@@ -447,7 +478,17 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
         const campers = resolveCampers(sub);
 
         if (campers.length === 0) {
-          rows.push([...churchCols, ...batchCols, '', '', '', '', '', '', ...extraCols]);
+          rows.push([
+            ...churchCols,
+            ...batchCols,
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            ...extraCols
+          ]);
           return;
         }
 
@@ -470,7 +511,6 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
 
     const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
 
-    // Auto-fit column widths (capped so long notes don't create a huge column)
     ws['!cols'] = headers.map((h, i) => {
       const longest = rows.reduce(
         (max, r) => Math.max(max, String(r[i] ?? '').length),
@@ -479,7 +519,6 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
       return { wch: Math.min(Math.max(longest + 2, 10), 50) };
     });
 
-    // Filter dropdowns on the header row
     ws['!autofilter'] = { ref: ws['!ref']! };
 
     const wb = XLSX.utils.book_new();
@@ -551,7 +590,7 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
         <StatCard
           icon={<Users className="w-5 h-5" />}
           label="Delegations"
-          value={submissions.length} // Counts individual batches
+          value={submissions.length}
         />
         <StatCard
           icon={<GraduationCap className="w-5 h-5" />}
@@ -604,14 +643,14 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
         </div>
       ) : (
         <>
-          {/* Marker used for scroll-to-top on page change */}
           <div ref={listTopRef} />
 
           <div className="space-y-6">
             {paginatedGroups.map(group => {
               const sub = group.primarySub;
-              const latestSub = group.submissions[group.submissions.length - 1];
-              
+              const latestSub =
+                group.submissions[group.submissions.length - 1];
+
               const church = String(
                 sub.data.f_church_name ||
                   sub.data.f_company ||
@@ -636,17 +675,16 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
               const regCode = String(
                 sub.data.church_registration_code || ''
               );
-              
-              const submittedDate = new Date(latestSub.submitted_at).toLocaleString(
-                [],
-                {
-                  month: 'short',
-                  day: 'numeric',
-                  year: 'numeric',
-                  hour: '2-digit',
-                  minute: '2-digit'
-                }
-              );
+
+              const submittedDate = new Date(
+                latestSub.submitted_at
+              ).toLocaleString([], {
+                month: 'short',
+                day: 'numeric',
+                year: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit'
+              });
 
               const isEditing = editingRowId === sub.id;
 
@@ -692,61 +730,72 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Actions - these edit/delete the LATEST batch */}
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        onClick={() =>
-                          onUpdateSubmissionStatus(
-                            latestSub.id,
-                            latestSub.status === 'paid' ? 'confirmed' : 'paid'
-                          )
-                        }
-                        className={`flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold transition border ${
-                          latestSub.status === 'paid'
-                            ? 'bg-amber-500/10 border-amber-500/20 text-amber-500'
-                            : 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-600/30 shadow-sm'
-                        }`}
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>
-                          {latestSub.status === 'paid' ? 'Paid' : 'Confirm Pay'}
-                        </span>
-                      </button>
-
-                      {isEditing ? (
+                    {/* Actions — gated by role */}
+                    <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                      {permissions.canConfirmPayment && (
                         <button
-                          onClick={cancelEdit}
-                          className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 border border-slate-700 hover:bg-slate-700 text-white"
+                          onClick={() =>
+                            onUpdateSubmissionStatus(
+                              latestSub.id,
+                              latestSub.status === 'paid'
+                                ? 'confirmed'
+                                : 'paid'
+                            )
+                          }
+                          className={`flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold transition border ${
+                            latestSub.status === 'paid'
+                              ? 'bg-amber-500/10 border-amber-500/20 text-amber-500'
+                              : 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-600/30 shadow-sm'
+                          }`}
                         >
-                          <X className="w-3.5 h-3.5" />
-                          Cancel
-                        </button>
-                      ) : (
-                        <button
-                          onClick={() => beginEdit(latestSub)} // Edit latest batch
-                          className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 border border-slate-700 hover:bg-slate-700 text-white"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          Edit Latest
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>
+                            {latestSub.status === 'paid'
+                              ? 'Paid'
+                              : 'Confirm Pay'}
+                          </span>
                         </button>
                       )}
 
-                      <button
-                        onClick={() => {
-                          if (
-                            confirm(
-                              `Delete this batch?\n\nChurch: ${church}\nCampers in this batch: ${resolveCampers(latestSub).length}\n\nThis also removes these camper rows.`
-                            )
-                          ) {
-                            if (isEditing) cancelEdit();
-                            onDeleteSubmission(latestSub.id);
-                          }
-                        }}
-                        className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 border border-slate-700 text-red-400 hover:bg-red-950/30 hover:border-red-900/50 transition"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        Delete Latest
-                      </button>
+                      {permissions.canEditCamperDetails &&
+                        (isEditing ? (
+                          <button
+                            onClick={cancelEdit}
+                            className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 border border-slate-700 hover:bg-slate-700 text-white"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            Cancel
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => beginEdit(latestSub)}
+                            className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 border border-slate-700 hover:bg-slate-700 text-white"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            Edit Latest
+                          </button>
+                        ))}
+
+                      {permissions.canDeleteChurch && (
+                        <button
+                          onClick={() => {
+                            if (
+                              confirm(
+                                `Delete this batch?\n\nChurch: ${church}\nCampers in this batch: ${
+                                  resolveCampers(latestSub).length
+                                }\n\nThis also removes these camper rows.`
+                              )
+                            ) {
+                              if (isEditing) cancelEdit();
+                              onDeleteSubmission(latestSub.id);
+                            }
+                          }}
+                          className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 border border-slate-700 text-red-400 hover:bg-red-950/30 hover:border-red-900/50 transition"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Delete Latest
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -778,6 +827,20 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
                               <span className="font-mono font-black text-gold-300 tracking-wider">
                                 {regCode}
                               </span>
+                              {permissions.canCopyCodes && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyCode(regCode)}
+                                  title="Copy church code"
+                                  className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white transition"
+                                >
+                                  {copiedCode === regCode ? (
+                                    <Check className="w-3 h-3 text-amber-500" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                </button>
+                              )}
                             </div>
                           )}
                         </DetailBlock>
@@ -927,11 +990,12 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
                     </>
                   )}
 
-                  {/* ── Inline editor (Edits the LATEST batch) ─────────────────────── */}
-                  {isEditing && (
+                  {/* ── Inline editor ──────────────────────── */}
+                  {isEditing && permissions.canEditCamperDetails && (
                     <div className="p-5 space-y-5">
                       <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-500 mb-2">
-                        You are editing the most recent batch (Ref #{latestSub.id.slice(-6)}) for this church.
+                        You are editing the most recent batch (Ref #
+                        {latestSub.id.slice(-6)}) for this church.
                       </div>
 
                       {/* Status + notes */}
@@ -943,9 +1007,7 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
                           <select
                             value={editStatus}
                             onChange={e =>
-                              setEditStatus(
-                                e.target.value as SubmissionStatus
-                              )
+                              setEditStatus(e.target.value as SubmissionStatus)
                             }
                             className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm focus:border-amber-500 focus:outline-none font-bold"
                           >
@@ -1163,7 +1225,9 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
                                       <td className="px-3 py-2 align-middle text-right">
                                         <button
                                           type="button"
-                                          onClick={() => removeEditCamper(c.id)}
+                                          onClick={() =>
+                                            removeEditCamper(c.id)
+                                          }
                                           title="Remove camper"
                                           className="inline-flex items-center justify-center p-1.5 rounded-lg border border-slate-700 bg-slate-900 text-red-400 hover:bg-red-950/30 hover:border-red-900/50 transition"
                                         >
