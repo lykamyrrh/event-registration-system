@@ -12,6 +12,7 @@ import {
   downloadChurchRosterPdf
 } from '../lib/churchRosterExport';
 import { Permissions } from '../lib/auth';
+import { toast } from '../lib/toast';
 import { Pagination } from './Pagination';
 import {
   ArrowLeft,
@@ -192,7 +193,8 @@ interface EventDataViewProps {
     updatedData: Record<string, any>,
     updatedNotes?: string,
     updatedStatus?: SubmissionStatus,
-    updatedCampers?: CamperItem[]
+    updatedCampers?: CamperItem[],
+    showSuccessToast?: boolean
   ) => void;
   onDeleteSubmission: (submissionId: string) => void;
   permissions: Permissions;
@@ -339,7 +341,7 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
 
   const beginEdit = (group: typeof groupedSubmissions[number]) => {
     if (!permissions.canEditCamperDetails) {
-      alert('You do not have permission to edit camper details.');
+      toast.error('Permission denied', 'You cannot edit camper details.');
       return;
     }
     setEditingGroupKey(group.churchCode);
@@ -351,6 +353,10 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
 
   const cancelEdit = () => {
     setEditingGroupKey(null);
+    toast.success(
+      'Entry saved',
+      `"${editFieldsData.f_church_name || 'Church'}" updated (${editCampers.length} camper${editCampers.length !== 1 ? 's' : ''}).`
+    );
     setEditFieldsData({});
     setEditNotes('');
     setEditStatus('confirmed');
@@ -388,7 +394,7 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
 
   const saveEdit = async (group: typeof groupedSubmissions[number]) => {
     if (!permissions.canEditCamperDetails) {
-      alert('You do not have permission to edit camper details.');
+      toast.error('Permission denied', 'You cannot edit camper details.');
       return;
     }
 
@@ -398,7 +404,8 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
       editFieldsData,
       group.primarySub.notes,
       group.primarySub.status,
-      undefined // don't touch primary's campers here — we'll handle below
+      undefined, // don't touch primary's campers here — we'll handle below
+      false
     );
 
     // 2. Save status + notes to latestSub
@@ -408,7 +415,8 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
         group.latestSub.data,
         editNotes,
         editStatus,
-        undefined
+        undefined,
+        false
       );
     } else {
       // single-batch: primary IS latest, so also apply notes+status there
@@ -417,7 +425,8 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
         editFieldsData,
         editNotes,
         editStatus,
-        undefined
+        undefined,
+        false
       );
     }
 
@@ -441,6 +450,10 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
     }
 
     setEditingGroupKey(null);
+    toast.success(
+      'Entry saved',
+      `"${editFieldsData.f_church_name || 'Church'}" updated (${editCampers.length} camper${editCampers.length !== 1 ? 's' : ''}).`
+    );
   };
 
   // ── Excel export (unchanged) ──────────────────────────────
@@ -824,6 +837,10 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
                               if (isEditing) cancelEdit();
                               group.submissions.forEach(s =>
                                 onDeleteSubmission(s.id)
+                              );
+                              toast.success(
+                                'Entry deleted',
+                                `"${church}" and ${group.allCampers.length} camper records removed.`
                               );
                             }
                           }}

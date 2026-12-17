@@ -32,6 +32,8 @@ import { SupabaseModal } from './components/SupabaseModal';
 import { AIAssistantDrawer } from './components/AIAssistantDrawer';
 import { CamperListPage } from './components/CamperListPage';
 import { LoginPage } from './components/LoginPage';
+import { ToastContainer } from './components/ToastContainer';
+import { toast } from './lib/toast';
 
 // ─────────────────────────────────────────────────────────────
 // Constants & helpers
@@ -429,15 +431,13 @@ export function App() {
     savedEvent: RegistrationEvent
   ): Promise<boolean> => {
     if (!permissions?.canEditEventForm) {
-      alert('You do not have permission to create or edit events.');
+      toast.error('Permission denied', 'You cannot create or edit events.');
       return false;
     }
 
     const client = getSupabaseClient();
     if (!client) {
-      alert(
-        'The event was NOT saved because the Supabase database is unavailable. Please check the connection and try again.'
-      );
+      toast.error('Database unavailable', 'Could not connect to Supabase. Try again.');
       return false;
     }
 
@@ -530,10 +530,9 @@ export function App() {
 
     if (error || !persistedRow) {
       console.error('Supabase event save error:', error);
-      alert(
-        `Event was NOT saved. No public registration link has been created.\n\n${
-          error?.message || 'Supabase did not return the saved event.'
-        }`
+      toast.error(
+        'Event not saved',
+        error?.message || 'Supabase did not respond.'
       );
       return false;
     }
@@ -565,6 +564,11 @@ export function App() {
         ? prev.map(e => (e.id === persistedEvent.id ? persistedEvent : e))
         : [persistedEvent, ...prev];
     });
+
+    toast.success(
+      existingEvent ? 'Event updated' : 'Event created',
+      `"${persistedEvent.title}" is now live.`
+    );
 
     setIsFormBuilderOpen(false);
     setEditingEvent(undefined);
@@ -606,7 +610,7 @@ export function App() {
 
   const handleArchiveEvent = async (eventId: string) => {
     if (!permissions?.canArchive) {
-      alert('You do not have permission to archive events.');
+      toast.error('Permission denied', 'You cannot archive events.');
       return;
     }
     const ev = events.find(e => e.id === eventId);
@@ -629,15 +633,20 @@ export function App() {
         .from('events')
         .update({ status: 'archived' })
         .eq('id', eventId);
-      if (error) console.warn('Supabase archive error:', error);
+      if (error) {
+        console.warn('Supabase archive error:', error);
+        toast.error('Archive failed', error.message);
+        return;
+      }
     }
+    toast.success('Event archived', `"${ev.title}" moved to Archive.`);
   };
 
   // ── Handler: Delete Event (admin only) ────────────────────
 
   const handleDeleteEvent = async (eventId: string) => {
     if (!permissions?.canDeleteChurch) {
-      alert('You do not have permission to delete events.');
+      toast.error('Permission denied', 'You cannot delete events.');
       return;
     }
     const ev = events.find(e => e.id === eventId);
@@ -663,7 +672,7 @@ export function App() {
         .delete()
         .eq('event_id', eventId);
       if (regErr) {
-        alert(`Could not delete registrations from Supabase: ${regErr.message}`);
+        toast.error('Delete failed', `Could not delete registrations: ${regErr.message}`);
         return;
       }
 
@@ -672,7 +681,7 @@ export function App() {
         .delete()
         .eq('id', eventId);
       if (eventErr) {
-        alert(`Could not delete event from Supabase: ${eventErr.message}`);
+        toast.error('Delete failed', `Could not delete event: ${eventErr.message}`);
         return;
       }
     }
@@ -686,13 +695,14 @@ export function App() {
       'error',
       eventId
     );
+    toast.success('Event deleted', `"${ev.title}" removed permanently.`);
   };
 
   // ── Handler: Restore Event (admin only) ───────────────────
 
   const handleRestoreEvent = async (eventId: string) => {
     if (!permissions?.canArchive) {
-      alert('You do not have permission to restore events.');
+      toast.error('Permission denied', 'You cannot restore events.');
       return;
     }
     const ev = events.find(e => e.id === eventId);
@@ -715,8 +725,13 @@ export function App() {
         .from('events')
         .update({ status: 'active' })
         .eq('id', eventId);
-      if (error) console.warn('Supabase restore error:', error);
+      if (error) {
+        console.warn('Supabase restore error:', error);
+        toast.error('Restore failed', error.message);
+        return;
+      }
     }
+    toast.success('Event restored', `"${ev.title}" is active again.`);
   };
 
   // ── Handler: Update Submission Data (admin + manager) ─────
@@ -726,10 +741,11 @@ export function App() {
     updatedData: Record<string, any>,
     updatedNotes?: string,
     updatedStatus?: SubmissionStatus,
-    updatedCampers?: CamperItem[]
+    updatedCampers?: CamperItem[],
+    showSuccessToast = true
   ) => {
     if (!permissions?.canEditCamperDetails) {
-      alert('You do not have permission to edit camper or submission details.');
+      toast.error('Permission denied', 'You cannot edit camper or submission details.');
       return;
     }
 
@@ -747,7 +763,10 @@ export function App() {
     );
 
     const client = getSupabaseClient();
-    if (!client) return;
+    if (!client) {
+      toast.error('Database unavailable', 'Could not connect to Supabase. Try again.');
+      return;
+    }
 
     const patch: Record<string, any> = { data: updatedData };
     if (updatedNotes !== undefined) patch.notes = updatedNotes;
@@ -757,11 +776,18 @@ export function App() {
       .from('registrations')
       .update(patch)
       .eq('id', submissionId);
-    if (error) console.warn('Supabase submission update error:', error);
+    if (error) {
+      console.warn('Supabase submission update error:', error);
+      toast.error('Save failed', error.message);
+      return;
+    }
 
     if (updatedCampers !== undefined) {
       const sub = submissions.find(s => s.id === submissionId);
       await persistCampers(client, submissionId, sub?.eventId || '', updatedCampers);
+    }
+    if (showSuccessToast) {
+      toast.success('Saved', 'Changes saved to Supabase.');
     }
   };
 
@@ -772,7 +798,7 @@ export function App() {
     newStatus: SubmissionStatus
   ) => {
     if (!permissions?.canConfirmPayment) {
-      alert('You do not have permission to change submission status.');
+      toast.error('Permission denied', 'You cannot change submission status.');
       return;
     }
 
@@ -787,7 +813,12 @@ export function App() {
         .update({ status: newStatus })
         .eq('id', submissionId)
         .then(({ error }) => {
-          if (error) console.warn('Supabase submission status update error:', error);
+          if (error) {
+            console.warn('Supabase submission status update error:', error);
+            toast.error('Update failed', error.message);
+          } else {
+            toast.success('Status updated', `Marked as ${newStatus}.`);
+          }
         });
     }
   };
@@ -796,7 +827,7 @@ export function App() {
 
   const handleDeleteSubmission = async (submissionId: string) => {
     if (!permissions?.canDeleteChurch) {
-      alert('You do not have permission to delete church entries.');
+      toast.error('Permission denied', 'You cannot delete church entries.');
       return;
     }
 
@@ -814,14 +845,13 @@ export function App() {
         .eq('id', submissionId);
       if (regErr) {
         console.error('Supabase submission delete error:', regErr);
-        alert(
-          `Could not delete this registration from Supabase.\n\n${regErr.message}`
-        );
+        toast.error('Delete failed', regErr.message);
         return;
       }
     }
 
     setSubmissions(prev => prev.filter(s => s.id !== submissionId));
+    toast.success('Entry deleted', 'Church submission removed.');
   };
 
   // ── AI Assistant Router (admin only) ──────────────────────
@@ -1043,6 +1073,8 @@ export function App() {
           </div>
         </div>
       </footer>
+      {/* Global toast stack */}
+      <ToastContainer />
     </div>
   );
 }
