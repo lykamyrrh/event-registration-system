@@ -10,11 +10,15 @@ import {
   printChurchRoster,
   downloadChurchRosterPdf
 } from '../lib/churchRosterExport';
+import {
+  buildEventRosterPdf,
+  downloadPdfBytes,
+  RosterPdfChurch
+} from '../lib/eventRosterPdf';
 import { Permissions } from '../lib/auth';
 import {
   Table,
   Search,
-  Download,
   Clock,
   Eye,
   FileDown,
@@ -35,7 +39,6 @@ import {
   Copy,
   Check
 } from 'lucide-react';
-import * as XLSX from 'xlsx';
 
 // ═══════════════════════════════════════════════════════════════
 // PROPS
@@ -46,59 +49,6 @@ interface SubmissionsViewProps {
   selectedEventId?: string;
   permissions: Permissions;
 }
-
-// ═══════════════════════════════════════════════════════════════
-// EXCEL EXPORT HELPERS
-// ═══════════════════════════════════════════════════════════════
-
-const EXPORT_HIDDEN_KEYS = new Set([
-  'campers',
-  'church_registration_code',
-  'registration_type',
-  'parent_registration_id',
-  'f_church_name',
-  'f_company',
-  'f_church_address',
-  'f_city_province',
-  'f_church_pastor',
-  'f_pastor_fullname',
-  'f_pastor_contact',
-  'f_pastor_email',
-  'f_delegation_head_name',
-  'f_delegation_fullname',
-  'f_name',
-  'f_delegation_role',
-  'f_delegation_head_phone',
-  'f_delegation_mobile',
-  'f_phone',
-  'f_delegation_email',
-  'f_church_registration_code'
-]);
-
-const prettyKey = (k: string) =>
-  k
-    .replace(/^f_/, '')
-    .replace(/_/g, ' ')
-    .replace(/\b\w/g, c => c.toUpperCase());
-
-const cellValue = (val: unknown): string | number =>
-  val == null
-    ? ''
-    : Array.isArray(val)
-    ? val.join('; ')
-    : typeof val === 'object'
-    ? JSON.stringify(val)
-    : typeof val === 'number'
-    ? val
-    : String(val);
-
-const fmtDate = (d: string | number | Date) => {
-  const x = new Date(d);
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${x.getFullYear()}-${p(x.getMonth() + 1)}-${p(x.getDate())} ${p(
-    x.getHours()
-  )}:${p(x.getMinutes())}`;
-};
 
 // ═══════════════════════════════════════════════════════════════
 // SHARED HELPERS
@@ -150,6 +100,18 @@ export const getCampersForSubmission = (
   ];
 };
 
+// Combined roster for one church (all its batches).
+// If any batch has real camper rows, use ONLY those: the fallbacks above (data.campers JSON /
+// placeholder row) would otherwise resurrect old campers on batches that were intentionally cleared.
+export const getCampersForGroup = (
+  subs: RegistrationSubmission[]
+): CamperItem[] => {
+  const dbCampers = subs.flatMap(sub => sub.campers ?? []);
+  return dbCampers.length > 0
+    ? dbCampers
+    : subs.flatMap(sub => getCampersForSubmission(sub));
+};
+
 // ═══════════════════════════════════════════════════════════════
 // DETAIL MODAL (read-only)
 // ═══════════════════════════════════════════════════════════════
@@ -165,7 +127,7 @@ const SubmissionDetailModal: React.FC<DetailModalProps> = ({
   onClose
 }) => {
   const primarySub = submissions[0];
-  const campers = submissions.flatMap(sub => getCampersForSubmission(sub));
+  const campers = getCampersForGroup(submissions);
 
   const church = String(
     primarySub.data.f_church_name || primarySub.data.f_company || 'Independent Church'
@@ -549,7 +511,7 @@ export const SubmissionsView: React.FC<SubmissionsViewProps> = ({
       .map(group => {
         const primarySub = group[0];
         const latestSub = group[group.length - 1];
-        const allCampers = group.flatMap(sub => getCampersForSubmission(sub));
+        const allCampers = getCampersForGroup(group);
 
         return {
           id: primarySub.id,
@@ -701,130 +663,48 @@ export const SubmissionsView: React.FC<SubmissionsViewProps> = ({
   ).length;
 
   // ═══════════════════════════════════════════════════════════════
-  // EXCEL EXPORT
+  // PDF EXPORT (all churches in the current filtered list)
   // ═══════════════════════════════════════════════════════════════
-  const handleExportXLSX = () => {
+  const handleExportPDF = () => {
     if (filteredGroups.length === 0) {
       alert('No records available to export.');
       return;
     }
 
-    const extraKeys = Array.from(
-      new Set(filteredGroups.flatMap(g => Object.keys(g.primarySub.data)))
-    ).filter(k => !EXPORT_HIDDEN_KEYS.has(k));
+    const allEvents = selectedEventId === 'all';
+    const churches: RosterPdfChurch[] = filteredGroups
+      .map(g => ({
+        name: String(
+          g.primarySub.data.f_church_name ||
+            g.primarySub.data.f_company ||
+            'Independent Church'
+        ),
+        eventName: allEvents
+          ? getEvent(g.primarySub.eventId)?.title || ''
+          : undefined,
+        code: String(g.primarySub.data.church_registration_code || ''),
+        status: String(g.submissions[g.submissions.length - 1]?.status || ''),
+        batches: g.submissions.length,
+        campers: g.allCampers
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
 
-    const headers = [
-      'Event',
-      'Church Name',
-      'Registration Code',
-      'Church Address',
-      'City/Province',
-      'Pastor',
-      'Pastor Contact',
-      'Pastor Email',
-      'Delegation Head',
-      'Delegation Role',
-      'Delegation Mobile',
-      'Delegation Email',
-      'Total Campers',
-      'Total Batches',
-      'Batch #',
-      'Batch Status',
-      'Batch Notes',
-      'Batch Submitted',
-      'Camper #',
-      'Full Name',
-      'Badge Name',
-      'Age',
-      'Grade Level',
-      'Gender',
-      ...extraKeys.map(prettyKey)
-    ];
-
-    const rows: (string | number)[][] = [];
-
-    filteredGroups.forEach(group => {
-      const d = group.primarySub.data as Record<string, any>;
-      const ev = getEvent(group.primarySub.eventId);
-
-      const churchCols = [
-        ev?.title || 'Unknown Event',
-        d.f_church_name || d.f_company,
-        d.church_registration_code || d.f_church_registration_code,
-        d.f_church_address,
-        d.f_city_province,
-        d.f_pastor_fullname || d.f_church_pastor,
-        d.f_pastor_contact,
-        d.f_pastor_email,
-        d.f_delegation_fullname || d.f_delegation_head_name || d.f_name,
-        d.f_delegation_role,
-        d.f_delegation_mobile || d.f_delegation_head_phone || d.f_phone,
-        d.f_delegation_email,
-        group.allCampers.length,
-        group.submissions.length
-      ].map(cellValue);
-      const extraCols = extraKeys.map(k => cellValue(d[k]));
-
-      let camperNo = 0;
-      group.submissions.forEach((sub, batchIdx) => {
-        const batchCols = [
-          batchIdx + 1,
-          sub.status,
-          sub.notes,
-          fmtDate(sub.submitted_at)
-        ].map(cellValue);
-
-        const campers = getCampersForSubmission(sub);
-
-        if (campers.length === 0) {
-          rows.push([
-            ...churchCols,
-            ...batchCols,
-            '',
-            '',
-            '',
-            '',
-            '',
-            '',
-            ...extraCols
-          ]);
-          return;
-        }
-
-        campers.forEach(c => {
-          camperNo += 1;
-          rows.push([
-            ...churchCols,
-            ...batchCols,
-            camperNo,
-            cellValue(c.fullName),
-            cellValue(c.badgeName),
-            cellValue(c.age),
-            cellValue(c.gradeLevel),
-            cellValue(c.gender),
-            ...extraCols
-          ]);
-        });
-      });
+    const bytes = buildEventRosterPdf({
+      eventTitle: allEvents
+        ? 'All Events'
+        : getEvent(selectedEventId)?.title || 'Event',
+      filtered:
+        statusFilter !== 'all' ||
+        churchFilter !== 'all' ||
+        roleFilter !== 'all' ||
+        academicFilter !== 'all' ||
+        !!searchQuery.trim(),
+      churches
     });
 
-    const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
-
-    ws['!cols'] = headers.map((h, i) => {
-      const longest = rows.reduce(
-        (max, r) => Math.max(max, String(r[i] ?? '').length),
-        h.length
-      );
-      return { wch: Math.min(Math.max(longest + 2, 10), 50) };
-    });
-
-    ws['!autofilter'] = { ref: ws['!ref']! };
-
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Registrations');
-    XLSX.writeFile(
-      wb,
-      `registrations-${new Date().toISOString().slice(0, 10)}.xlsx`
+    downloadPdfBytes(
+      bytes,
+      `registrations-${new Date().toISOString().slice(0, 10)}.pdf`
     );
   };
 
@@ -848,11 +728,11 @@ export const SubmissionsView: React.FC<SubmissionsViewProps> = ({
         </div>
 
         <button
-          onClick={handleExportXLSX}
+          onClick={handleExportPDF}
           className="flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm shadow-md transition border border-amber-600/30"
         >
-          <Download className="w-4 h-4" />
-          <span>Export Excel (.xlsx)</span>
+          <FileDown className="w-4 h-4" />
+          <span>Export PDF</span>
         </button>
       </div>
 
