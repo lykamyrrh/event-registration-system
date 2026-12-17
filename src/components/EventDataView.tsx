@@ -686,7 +686,8 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
                 minute: '2-digit'
               });
 
-              const isEditing = editingRowId === sub.id;
+              // ✅ FIX #1: Compare against latestSub.id (the batch being edited)
+              const isEditing = editingRowId === latestSub.id;
 
               return (
                 <div
@@ -1251,9 +1252,10 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
                         >
                           Cancel
                         </button>
+                        {/* ✅ FIX #2: Save to latestSub.id (the batch being edited) */}
                         <button
                           type="button"
-                          onClick={() => saveEdit(sub.id)}
+                          onClick={() => saveEdit(latestSub.id)}
                           className="flex items-center gap-2 px-6 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm shadow-md border border-amber-600/30"
                         >
                           <Save className="w-4 h-4" />
