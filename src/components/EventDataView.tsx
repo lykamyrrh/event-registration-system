@@ -217,7 +217,14 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
       .map(group => {
         const primarySub = group[0];
         const latestSub = group[group.length - 1];
-        const allCampers = group.flatMap(sub => resolveCampers(sub));
+        // If any batch has real camper rows, use ONLY those. resolveCampers' fallbacks
+        // (data.campers JSON / placeholder row) would otherwise resurrect old campers
+        // on batches whose campers were intentionally cleared after an edit.
+        const dbCampers = group.flatMap(sub => sub.campers ?? []);
+        const allCampers =
+          dbCampers.length > 0
+            ? dbCampers
+            : group.flatMap(sub => resolveCampers(sub));
 
         return {
           id: primarySub.id,
