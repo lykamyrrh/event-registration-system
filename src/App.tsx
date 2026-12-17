@@ -85,8 +85,8 @@ const persistCampers = async (
   submissionId: string,
   eventId: string,
   campers: CamperItem[]
-) => {
-  if (!client) return;
+): Promise<boolean> => {
+  if (!client) return false;
 
   const { error: delErr } = await client
     .from('campers')
@@ -95,10 +95,10 @@ const persistCampers = async (
 
   if (delErr) {
     console.warn('Supabase campers delete error:', delErr);
-    return;
+    return false;
   }
 
-  if (!campers?.length) return;
+  if (!campers?.length) return true;
 
   const rows = campers.map((c, idx) => ({
     submission_id: submissionId,
@@ -112,7 +112,11 @@ const persistCampers = async (
   }));
 
   const { error: insErr } = await client.from('campers').insert(rows);
-  if (insErr) console.warn('Supabase campers insert error:', insErr);
+  if (insErr) {
+    console.warn('Supabase campers insert error:', insErr);
+    return false;
+  }
+  return true;
 };
 
 // ─────────────────────────────────────────────────────────────
@@ -142,6 +146,9 @@ export function App() {
 
   const [events, setEvents] = useState<RegistrationEvent[]>([]);
   const [submissions, setSubmissions] = useState<RegistrationSubmission[]>([]);
+  // Always-current mirror of `submissions` so async handlers never read a stale closure
+  const submissionsRef = useRef<RegistrationSubmission[]>([]);
+  submissionsRef.current = submissions;
   const [adminUsers, setAdminUsers] = useState<AdminUser[]>([]);
   const [systemLogsTableMissing, setSystemLogsTableMissing] = useState(false);
   const systemLogsMissingRef = useRef(false);
@@ -743,12 +750,57 @@ export function App() {
     updatedStatus?: SubmissionStatus,
     updatedCampers?: CamperItem[],
     showSuccessToast = true
-  ) => {
+  ): Promise<boolean> => {
     if (!permissions?.canEditCamperDetails) {
       toast.error('Permission denied', 'You cannot edit camper or submission details.');
-      return;
+      return false;
     }
 
+    const client = getSupabaseClient();
+    if (!client) {
+      toast.error('Database unavailable', 'Could not connect to Supabase. Try again.');
+      return false;
+    }
+
+    // 1. Persist the registration row FIRST
+    const patch: Record<string, any> = { data: updatedData };
+    if (updatedNotes !== undefined) patch.notes = updatedNotes;
+    if (updatedStatus !== undefined) patch.status = updatedStatus;
+
+    // .select('id') lets us detect "0 rows updated" (e.g. RLS silently blocking the write)
+    const { data: updatedRows, error } = await client
+      .from('registrations')
+      .update(patch)
+      .eq('id', submissionId)
+      .select('id');
+
+    if (error) {
+      console.warn('Supabase submission update error:', error);
+      toast.error('Save failed', error.message);
+      return false;
+    }
+    if (!updatedRows || updatedRows.length === 0) {
+      console.warn('Supabase submission update affected 0 rows for id:', submissionId);
+      toast.error('Save failed', 'No matching record was updated. Check your permissions and try again.');
+      return false;
+    }
+
+    // 2. Persist campers (read eventId from the ref, not a stale closure)
+    if (updatedCampers !== undefined) {
+      const sub = submissionsRef.current.find(s => s.id === submissionId);
+      const campersOk = await persistCampers(
+        client,
+        submissionId,
+        sub?.eventId || '',
+        updatedCampers
+      );
+      if (!campersOk) {
+        toast.error('Save failed', 'Could not save the camper roster. Please try again.');
+        return false;
+      }
+    }
+
+    // 3. Only now that Supabase succeeded, update local state
     setSubmissions(prev =>
       prev.map(s => {
         if (s.id !== submissionId) return s;
@@ -762,33 +814,10 @@ export function App() {
       })
     );
 
-    const client = getSupabaseClient();
-    if (!client) {
-      toast.error('Database unavailable', 'Could not connect to Supabase. Try again.');
-      return;
-    }
-
-    const patch: Record<string, any> = { data: updatedData };
-    if (updatedNotes !== undefined) patch.notes = updatedNotes;
-    if (updatedStatus !== undefined) patch.status = updatedStatus;
-
-    const { error } = await client
-      .from('registrations')
-      .update(patch)
-      .eq('id', submissionId);
-    if (error) {
-      console.warn('Supabase submission update error:', error);
-      toast.error('Save failed', error.message);
-      return;
-    }
-
-    if (updatedCampers !== undefined) {
-      const sub = submissions.find(s => s.id === submissionId);
-      await persistCampers(client, submissionId, sub?.eventId || '', updatedCampers);
-    }
     if (showSuccessToast) {
       toast.success('Saved', 'Changes saved to Supabase.');
     }
+    return true;
   };
 
   // ── Handler: Update Submission Status (admin + manager) ───

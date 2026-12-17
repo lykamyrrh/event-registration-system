@@ -6,7 +6,6 @@ import {
   CamperItem
 } from '../types';
 import * as XLSX from 'xlsx';
-import { getSupabaseClient } from '../lib/supabase';
 import {
   printChurchRoster,
   downloadChurchRosterPdf
@@ -141,43 +140,6 @@ const resolveCampers = (sub: RegistrationSubmission): CamperItem[] => {
 };
 
 // ═══════════════════════════════════════════════════════════════
-// Supabase camper persistence (unchanged)
-// ═══════════════════════════════════════════════════════════════
-const persistCampers = async (
-  submissionId: string,
-  eventId: string,
-  campers: CamperItem[]
-) => {
-  const client = getSupabaseClient();
-  if (!client) return;
-
-  const { error: delErr } = await client
-    .from('campers')
-    .delete()
-    .eq('submission_id', submissionId);
-  if (delErr) {
-    console.warn('Supabase campers delete error:', delErr);
-    return;
-  }
-
-  if (!campers?.length) return;
-
-  const rows = campers.map((c, idx) => ({
-    submission_id: submissionId,
-    event_id: eventId,
-    full_name: c.fullName || 'Unnamed',
-    badge_name: c.badgeName || null,
-    age: c.age || null,
-    grade_level: c.gradeLevel || null,
-    gender: c.gender || null,
-    sort_order: idx
-  }));
-
-  const { error: insErr } = await client.from('campers').insert(rows);
-  if (insErr) console.warn('Supabase campers insert error:', insErr);
-};
-
-// ═══════════════════════════════════════════════════════════════
 // Props
 // ═══════════════════════════════════════════════════════════════
 interface EventDataViewProps {
@@ -195,7 +157,7 @@ interface EventDataViewProps {
     updatedStatus?: SubmissionStatus,
     updatedCampers?: CamperItem[],
     showSuccessToast?: boolean
-  ) => void;
+  ) => Promise<boolean>;
   onDeleteSubmission: (submissionId: string) => void;
   permissions: Permissions;
 }
@@ -353,10 +315,6 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
 
   const cancelEdit = () => {
     setEditingGroupKey(null);
-    toast.success(
-      'Entry saved',
-      `"${editFieldsData.f_church_name || 'Church'}" updated (${editCampers.length} camper${editCampers.length !== 1 ? 's' : ''}).`
-    );
     setEditFieldsData({});
     setEditNotes('');
     setEditStatus('confirmed');
@@ -398,55 +356,69 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
       return;
     }
 
-    // 1. Save church/delegation fields to primarySub
-    onUpdateSubmissionData(
-      group.primarySub.id,
-      editFieldsData,
-      group.primarySub.notes,
-      group.primarySub.status,
-      undefined, // don't touch primary's campers here — we'll handle below
-      false
-    );
+    const { primarySub, latestSub } = group;
+    const primaryId = primarySub.id;
+    const latestId = latestSub.id;
 
-    // 2. Save status + notes to latestSub
-    if (group.latestSub.id !== group.primarySub.id) {
-      onUpdateSubmissionData(
-        group.latestSub.id,
-        group.latestSub.data,
-        editNotes,
-        editStatus,
-        undefined,
-        false
-      );
-    } else {
-      // single-batch: primary IS latest, so also apply notes+status there
-      onUpdateSubmissionData(
-        group.primarySub.id,
+    if (primaryId === latestId) {
+      // Single batch: ONE call carries fields + notes + status + campers
+      const ok = await onUpdateSubmissionData(
+        primaryId,
         editFieldsData,
         editNotes,
         editStatus,
-        undefined,
+        editCampers,
         false
       );
-    }
+      if (!ok) {
+        toast.error('Save failed', 'Your changes were not saved. Please try again.');
+        return;
+      }
+    } else {
+      // Multi batch (a): church fields + consolidated campers live on primarySub
+      const primaryOk = await onUpdateSubmissionData(
+        primaryId,
+        editFieldsData,
+        primarySub.notes,
+        primarySub.status,
+        editCampers,
+        false
+      );
+      if (!primaryOk) {
+        toast.error('Save failed', 'Your changes were not saved. Please try again.');
+        return;
+      }
 
-    // 3. Consolidated camper roster → stored under primarySub
-    //    Clear campers on all other batches so they don't duplicate
-    const client = getSupabaseClient();
-    if (client) {
-      // delete campers on all NON-primary batches
+      // Any in-between batches must not keep their own campers (roster now lives on primarySub)
       for (const sub of group.submissions) {
-        if (sub.id !== group.primarySub.id) {
-          await client.from('campers').delete().eq('submission_id', sub.id);
+        if (sub.id === primaryId || sub.id === latestId) continue;
+        const midOk = await onUpdateSubmissionData(
+          sub.id,
+          sub.data,
+          sub.notes,
+          sub.status,
+          [],
+          false
+        );
+        if (!midOk) {
+          toast.error('Save failed', 'Your changes were only partly saved. Please try again.');
+          return;
         }
       }
-    }
 
-    // Save the combined (edited) roster to primarySub
-    try {
-      await persistCampers(group.primarySub.id, event.id, editCampers);
-    } catch (err) {
-      console.error('Failed to save combined campers:', err);
+      // Multi batch (b): notes/status on latestSub, and clear its campers
+      const latestOk = await onUpdateSubmissionData(
+        latestId,
+        latestSub.data,
+        editNotes,
+        editStatus,
+        [],
+        false
+      );
+      if (!latestOk) {
+        toast.error('Save failed', 'Your changes were only partly saved. Please try again.');
+        return;
+      }
     }
 
     setEditingGroupKey(null);
