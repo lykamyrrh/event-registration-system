@@ -185,6 +185,9 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
   const [editNotes, setEditNotes] = useState('');
   const [editStatus, setEditStatus] = useState<SubmissionStatus>('confirmed');
   const [editCampers, setEditCampers] = useState<CamperItem[]>([]);
+  // Saving guard: the ref blocks a second click before React re-renders; the state drives the UI
+  const savingRef = useRef(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   const listTopRef = useRef<HTMLDivElement | null>(null);
@@ -321,6 +324,7 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
   };
 
   const cancelEdit = () => {
+    if (savingRef.current) return; // don't discard state mid-save
     setEditingGroupKey(null);
     setEditFieldsData({});
     setEditNotes('');
@@ -362,77 +366,84 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
       toast.error('Permission denied', 'You cannot edit camper details.');
       return;
     }
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setIsSaving(true);
+    try {
+      const { primarySub, latestSub } = group;
+      const primaryId = primarySub.id;
+      const latestId = latestSub.id;
 
-    const { primarySub, latestSub } = group;
-    const primaryId = primarySub.id;
-    const latestId = latestSub.id;
+      if (primaryId === latestId) {
+        // Single batch: ONE call carries fields + notes + status + campers
+        const ok = await onUpdateSubmissionData(
+          primaryId,
+          editFieldsData,
+          editNotes,
+          editStatus,
+          editCampers,
+          false
+        );
+        if (!ok) {
+          toast.error('Save failed', 'Your changes were not saved. Please try again.');
+          return;
+        }
+      } else {
+        // Multi batch (a): church fields + consolidated campers live on primarySub
+        const primaryOk = await onUpdateSubmissionData(
+          primaryId,
+          editFieldsData,
+          primarySub.notes,
+          primarySub.status,
+          editCampers,
+          false
+        );
+        if (!primaryOk) {
+          toast.error('Save failed', 'Your changes were not saved. Please try again.');
+          return;
+        }
 
-    if (primaryId === latestId) {
-      // Single batch: ONE call carries fields + notes + status + campers
-      const ok = await onUpdateSubmissionData(
-        primaryId,
-        editFieldsData,
-        editNotes,
-        editStatus,
-        editCampers,
-        false
-      );
-      if (!ok) {
-        toast.error('Save failed', 'Your changes were not saved. Please try again.');
-        return;
-      }
-    } else {
-      // Multi batch (a): church fields + consolidated campers live on primarySub
-      const primaryOk = await onUpdateSubmissionData(
-        primaryId,
-        editFieldsData,
-        primarySub.notes,
-        primarySub.status,
-        editCampers,
-        false
-      );
-      if (!primaryOk) {
-        toast.error('Save failed', 'Your changes were not saved. Please try again.');
-        return;
-      }
+        // Any in-between batches must not keep their own campers (roster now lives on primarySub)
+        for (const sub of group.submissions) {
+          if (sub.id === primaryId || sub.id === latestId) continue;
+          const midOk = await onUpdateSubmissionData(
+            sub.id,
+            sub.data,
+            sub.notes,
+            sub.status,
+            [],
+            false
+          );
+          if (!midOk) {
+            toast.error('Save failed', 'Your changes were only partly saved. Please try again.');
+            return;
+          }
+        }
 
-      // Any in-between batches must not keep their own campers (roster now lives on primarySub)
-      for (const sub of group.submissions) {
-        if (sub.id === primaryId || sub.id === latestId) continue;
-        const midOk = await onUpdateSubmissionData(
-          sub.id,
-          sub.data,
-          sub.notes,
-          sub.status,
+        // Multi batch (b): notes/status on latestSub, and clear its campers
+        const latestOk = await onUpdateSubmissionData(
+          latestId,
+          latestSub.data,
+          editNotes,
+          editStatus,
           [],
           false
         );
-        if (!midOk) {
+        if (!latestOk) {
           toast.error('Save failed', 'Your changes were only partly saved. Please try again.');
           return;
         }
       }
 
-      // Multi batch (b): notes/status on latestSub, and clear its campers
-      const latestOk = await onUpdateSubmissionData(
-        latestId,
-        latestSub.data,
-        editNotes,
-        editStatus,
-        [],
-        false
+      setEditingGroupKey(null);
+      toast.success(
+        'Entry saved',
+        `"${editFieldsData.f_church_name || 'Church'}" updated (${editCampers.length} camper${editCampers.length !== 1 ? 's' : ''}).`
       );
-      if (!latestOk) {
-        toast.error('Save failed', 'Your changes were only partly saved. Please try again.');
-        return;
-      }
+    } finally {
+      savingRef.current = false;
+      setIsSaving(false);
     }
-
-    setEditingGroupKey(null);
-    toast.success(
-      'Entry saved',
-      `"${editFieldsData.f_church_name || 'Church'}" updated (${editCampers.length} camper${editCampers.length !== 1 ? 's' : ''}).`
-    );
   };
 
   // ── Excel export (unchanged) ──────────────────────────────
@@ -1292,10 +1303,11 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
                         <button
                           type="button"
                           onClick={() => saveEdit(group)}
-                          className="flex items-center gap-2 px-6 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm shadow-md border border-amber-600/30"
+                          disabled={isSaving}
+                          className="flex items-center gap-2 px-6 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm shadow-md border border-amber-600/30 disabled:opacity-60 disabled:cursor-not-allowed"
                         >
                           <Save className="w-4 h-4" />
-                          Save Whole Entry
+                          {isSaving ? 'Saving…' : 'Save Whole Entry'}
                         </button>
                       </div>
                     </div>

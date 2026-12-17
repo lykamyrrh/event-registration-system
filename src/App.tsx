@@ -80,27 +80,30 @@ const mapCamperRow = (c: any): CamperItem => ({
   gender: c.gender || 'male'
 });
 
+// Syncs a submission's campers by id (no delete-all/re-insert):
+//   existing id in list  -> updated in place
+//   id not in the DB yet -> inserted (DB generates the id)
+//   DB row not in list   -> deleted (last, so a failure earlier never loses data)
+// Returns the saved campers carrying their real DB ids, or null on any failure.
 const persistCampers = async (
   client: ReturnType<typeof getSupabaseClient> | null,
   submissionId: string,
   eventId: string,
   campers: CamperItem[]
-): Promise<boolean> => {
-  if (!client) return false;
+): Promise<CamperItem[] | null> => {
+  if (!client) return null;
 
-  const { error: delErr } = await client
+  const { data: existing, error: selErr } = await client
     .from('campers')
-    .delete()
+    .select('id')
     .eq('submission_id', submissionId);
-
-  if (delErr) {
-    console.warn('Supabase campers delete error:', delErr);
-    return false;
+  if (selErr) {
+    console.warn('Supabase campers select error:', selErr);
+    return null;
   }
+  const existingIds = new Set<string>((existing ?? []).map((r: any) => r.id as string));
 
-  if (!campers?.length) return true;
-
-  const rows = campers.map((c, idx) => ({
+  const toRow = (c: CamperItem, idx: number) => ({
     submission_id: submissionId,
     event_id: eventId,
     full_name: c.fullName || 'Unnamed',
@@ -109,14 +112,73 @@ const persistCampers = async (
     grade_level: c.gradeLevel || null,
     gender: c.gender || null,
     sort_order: idx
-  }));
+  });
 
-  const { error: insErr } = await client.from('campers').insert(rows);
-  if (insErr) {
-    console.warn('Supabase campers insert error:', insErr);
-    return false;
+  const toUpdate: { c: CamperItem; idx: number }[] = [];
+  const toInsert: { c: CamperItem; idx: number }[] = [];
+  (campers ?? []).forEach((c, idx) => {
+    if (c.id && existingIds.has(c.id)) toUpdate.push({ c, idx });
+    else toInsert.push({ c, idx });
+  });
+
+  const keptIds = new Set(toUpdate.map(({ c }) => c.id));
+  const removedIds = [...existingIds].filter(id => !keptIds.has(id));
+
+  // 1. Update existing rows in place (needs an UPDATE policy on campers)
+  if (toUpdate.length) {
+    const { data: upd, error: updErr } = await client
+      .from('campers')
+      .upsert(
+        toUpdate.map(({ c, idx }) => ({ id: c.id, ...toRow(c, idx) })),
+        { onConflict: 'id' }
+      )
+      .select('id');
+    if (updErr) {
+      console.warn('Supabase campers update error:', updErr);
+      return null;
+    }
+    if (!upd || upd.length !== toUpdate.length) {
+      console.warn('Supabase campers update affected fewer rows than expected (RLS?)');
+      return null;
+    }
   }
-  return true;
+
+  // 2. Insert new rows
+  const newIdByOrder = new Map<number, string>();
+  if (toInsert.length) {
+    const { data: ins, error: insErr } = await client
+      .from('campers')
+      .insert(toInsert.map(({ c, idx }) => toRow(c, idx)))
+      .select('id, sort_order');
+    if (insErr) {
+      console.warn('Supabase campers insert error:', insErr);
+      return null;
+    }
+    (ins ?? []).forEach((r: any) => newIdByOrder.set(r.sort_order, r.id));
+  }
+
+  // 3. Delete rows that were removed from the roster
+  if (removedIds.length) {
+    const { data: del, error: delErr } = await client
+      .from('campers')
+      .delete()
+      .in('id', removedIds)
+      .select('id');
+    if (delErr) {
+      console.warn('Supabase campers delete error:', delErr);
+      return null;
+    }
+    if (!del || del.length !== removedIds.length) {
+      console.warn('Supabase campers delete affected fewer rows than expected (RLS?)');
+      return null;
+    }
+  }
+
+  return (campers ?? []).map((c, idx) =>
+    newIdByOrder.has(idx) && !existingIds.has(c.id)
+      ? { ...c, id: newIdByOrder.get(idx) as string }
+      : c
+  );
 };
 
 // ─────────────────────────────────────────────────────────────
@@ -786,18 +848,20 @@ export function App() {
     }
 
     // 2. Persist campers (read eventId from the ref, not a stale closure)
+    let savedCampers: CamperItem[] | undefined = updatedCampers;
     if (updatedCampers !== undefined) {
       const sub = submissionsRef.current.find(s => s.id === submissionId);
-      const campersOk = await persistCampers(
+      const result = await persistCampers(
         client,
         submissionId,
         sub?.eventId || '',
         updatedCampers
       );
-      if (!campersOk) {
+      if (!result) {
         toast.error('Save failed', 'Could not save the camper roster. Please try again.');
         return false;
       }
+      savedCampers = result; // carries real DB ids, so the next save updates in place
     }
 
     // 3. Only now that Supabase succeeded, update local state
@@ -809,7 +873,7 @@ export function App() {
           data: updatedData,
           notes: updatedNotes ?? s.notes,
           status: updatedStatus ?? s.status,
-          campers: updatedCampers ?? s.campers
+          campers: savedCampers ?? s.campers
         };
       })
     );
