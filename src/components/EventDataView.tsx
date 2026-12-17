@@ -40,7 +40,7 @@ import {
 } from 'lucide-react';
 
 // ═══════════════════════════════════════════════════════════════
-// Excel export helpers
+// Excel export helpers (unchanged)
 // ═══════════════════════════════════════════════════════════════
 
 const EXPORT_HIDDEN_KEYS = new Set([
@@ -93,7 +93,7 @@ const fmtDate = (d: string | number | Date) => {
 };
 
 // ═══════════════════════════════════════════════════════════════
-// Local camper resolver
+// Camper resolver (unchanged)
 // ═══════════════════════════════════════════════════════════════
 const resolveCampers = (sub: RegistrationSubmission): CamperItem[] => {
   if (sub.campers && sub.campers.length > 0) return sub.campers;
@@ -140,7 +140,7 @@ const resolveCampers = (sub: RegistrationSubmission): CamperItem[] => {
 };
 
 // ═══════════════════════════════════════════════════════════════
-// Supabase persistence for camper rows
+// Supabase camper persistence (unchanged)
 // ═══════════════════════════════════════════════════════════════
 const persistCampers = async (
   submissionId: string,
@@ -215,7 +215,8 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
 
-  const [editingRowId, setEditingRowId] = useState<string | null>(null);
+  // ── Whole-entry edit state (per church group) ─────────────
+  const [editingGroupKey, setEditingGroupKey] = useState<string | null>(null);
   const [editFieldsData, setEditFieldsData] = useState<Record<string, any>>({});
   const [editNotes, setEditNotes] = useState('');
   const [editStatus, setEditStatus] = useState<SubmissionStatus>('confirmed');
@@ -262,6 +263,7 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
               primarySub.id
           ),
           primarySub,
+          latestSub,
           submissions: group,
           allCampers,
           latestDate: new Date(latestSub.submitted_at).getTime()
@@ -333,21 +335,22 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
     groupedSubmissions
   ]);
 
-  // ── Edit handlers (guarded) ───────────────────────────────
-  const beginEdit = (sub: RegistrationSubmission) => {
+  // ── Whole-entry edit handlers ─────────────────────────────
+
+  const beginEdit = (group: typeof groupedSubmissions[number]) => {
     if (!permissions.canEditCamperDetails) {
       alert('You do not have permission to edit camper details.');
       return;
     }
-    setEditingRowId(sub.id);
-    setEditFieldsData({ ...sub.data });
-    setEditNotes(sub.notes || '');
-    setEditStatus(sub.status);
-    setEditCampers(resolveCampers(sub).map(c => ({ ...c })));
+    setEditingGroupKey(group.churchCode);
+    setEditFieldsData({ ...group.primarySub.data });
+    setEditNotes(group.latestSub.notes || '');
+    setEditStatus(group.latestSub.status);
+    setEditCampers(group.allCampers.map(c => ({ ...c })));
   };
 
   const cancelEdit = () => {
-    setEditingRowId(null);
+    setEditingGroupKey(null);
     setEditFieldsData({});
     setEditNotes('');
     setEditStatus('confirmed');
@@ -383,30 +386,64 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
     setEditCampers(prev => prev.filter(c => c.id !== id));
   };
 
-  const saveEdit = async (submissionId: string) => {
+  const saveEdit = async (group: typeof groupedSubmissions[number]) => {
     if (!permissions.canEditCamperDetails) {
       alert('You do not have permission to edit camper details.');
       return;
     }
 
+    // 1. Save church/delegation fields to primarySub
     onUpdateSubmissionData(
-      submissionId,
+      group.primarySub.id,
       editFieldsData,
-      editNotes,
-      editStatus,
-      editCampers.length > 0 ? editCampers : undefined
+      group.primarySub.notes,
+      group.primarySub.status,
+      undefined // don't touch primary's campers here — we'll handle below
     );
 
-    try {
-      await persistCampers(submissionId, event.id, editCampers);
-    } catch (err) {
-      console.error('Failed to save campers to Supabase:', err);
+    // 2. Save status + notes to latestSub
+    if (group.latestSub.id !== group.primarySub.id) {
+      onUpdateSubmissionData(
+        group.latestSub.id,
+        group.latestSub.data,
+        editNotes,
+        editStatus,
+        undefined
+      );
+    } else {
+      // single-batch: primary IS latest, so also apply notes+status there
+      onUpdateSubmissionData(
+        group.primarySub.id,
+        editFieldsData,
+        editNotes,
+        editStatus,
+        undefined
+      );
     }
 
-    setEditingRowId(null);
+    // 3. Consolidated camper roster → stored under primarySub
+    //    Clear campers on all other batches so they don't duplicate
+    const client = getSupabaseClient();
+    if (client) {
+      // delete campers on all NON-primary batches
+      for (const sub of group.submissions) {
+        if (sub.id !== group.primarySub.id) {
+          await client.from('campers').delete().eq('submission_id', sub.id);
+        }
+      }
+    }
+
+    // Save the combined (edited) roster to primarySub
+    try {
+      await persistCampers(group.primarySub.id, event.id, editCampers);
+    } catch (err) {
+      console.error('Failed to save combined campers:', err);
+    }
+
+    setEditingGroupKey(null);
   };
 
-  // ── Excel export ──────────────────────────────────────────
+  // ── Excel export (unchanged) ──────────────────────────────
   const exportXLSX = () => {
     if (filteredGroups.length === 0) {
       alert('No records to export.');
@@ -648,8 +685,7 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
           <div className="space-y-6">
             {paginatedGroups.map(group => {
               const sub = group.primarySub;
-              const latestSub =
-                group.submissions[group.submissions.length - 1];
+              const latestSub = group.latestSub;
 
               const church = String(
                 sub.data.f_church_name ||
@@ -686,8 +722,8 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
                 minute: '2-digit'
               });
 
-              // ✅ FIX #1: Compare against latestSub.id (the batch being edited)
-              const isEditing = editingRowId === latestSub.id;
+              // ✅ Whole-entry editing: compare by group key
+              const isEditing = editingGroupKey === group.churchCode;
 
               return (
                 <div
@@ -769,11 +805,11 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
                           </button>
                         ) : (
                           <button
-                            onClick={() => beginEdit(latestSub)}
+                            onClick={() => beginEdit(group)}
                             className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 border border-slate-700 hover:bg-slate-700 text-white"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
-                            Edit Latest
+                            Edit Entry
                           </button>
                         ))}
 
@@ -782,19 +818,19 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
                           onClick={() => {
                             if (
                               confirm(
-                                `Delete this batch?\n\nChurch: ${church}\nCampers in this batch: ${
-                                  resolveCampers(latestSub).length
-                                }\n\nThis also removes these camper rows.`
+                                `Delete this church entry?\n\nChurch: ${church}\nTotal batches: ${group.submissions.length}\nTotal campers: ${group.allCampers.length}\n\nThis removes ALL batches and camper rows.`
                               )
                             ) {
                               if (isEditing) cancelEdit();
-                              onDeleteSubmission(latestSub.id);
+                              group.submissions.forEach(s =>
+                                onDeleteSubmission(s.id)
+                              );
                             }
                           }}
                           className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 border border-slate-700 text-red-400 hover:bg-red-950/30 hover:border-red-900/50 transition"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                          Delete Latest
+                          Delete
                         </button>
                       )}
                     </div>
@@ -991,12 +1027,17 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
                     </>
                   )}
 
-                  {/* ── Inline editor ──────────────────────── */}
+                  {/* ── Whole-entry inline editor ──────────── */}
                   {isEditing && permissions.canEditCamperDetails && (
                     <div className="p-5 space-y-5">
                       <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-500 mb-2">
-                        You are editing the most recent batch (Ref #
-                        {latestSub.id.slice(-6)}) for this church.
+                        Editing <strong>{church}</strong> as one combined entry
+                        {group.submissions.length > 1 && (
+                          <>
+                            {' '}— {group.submissions.length} batches consolidated
+                            into one editable roster.
+                          </>
+                        )}
                       </div>
 
                       {/* Status + notes */}
@@ -1036,7 +1077,7 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
                       {/* Delegation fields */}
                       <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-3">
                         <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
-                          Delegation Fields
+                          Church &amp; Delegation Fields
                         </h4>
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                           {Object.entries(editFieldsData).map(
@@ -1071,12 +1112,12 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
                         </div>
                       </div>
 
-                      {/* ── Camper roster editor (TABLE) ──── */}
+                      {/* ── Combined camper roster editor ──── */}
                       <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-3">
                         <div className="flex items-center justify-between">
                           <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
                             <Users className="w-3.5 h-3.5" />
-                            Batch Roster ({editCampers.length})
+                            Combined Roster ({editCampers.length})
                           </h4>
                           <button
                             type="button"
@@ -1252,14 +1293,13 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
                         >
                           Cancel
                         </button>
-                        {/* ✅ FIX #2: Save to latestSub.id (the batch being edited) */}
                         <button
                           type="button"
-                          onClick={() => saveEdit(latestSub.id)}
+                          onClick={() => saveEdit(group)}
                           className="flex items-center gap-2 px-6 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm shadow-md border border-amber-600/30"
                         >
                           <Save className="w-4 h-4" />
-                          Save Changes to Latest Batch
+                          Save Whole Entry
                         </button>
                       </div>
                     </div>
@@ -1276,7 +1316,7 @@ export const EventDataView: React.FC<EventDataViewProps> = ({
             pageSize={pageSize}
             onPageChange={setPage}
             onPageSizeChange={setPageSize}
-            disabled={editingRowId !== null}
+            disabled={editingGroupKey !== null}
             itemLabel="churches"
             pageSizeOptions={[10, 25, 50, 100]}
           />
